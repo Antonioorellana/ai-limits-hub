@@ -232,7 +232,9 @@ final class HubViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 let current = Date()
-                self.now = current
+                if self.isHUDVisible {
+                    self.now = current
+                }
                 // Check if any calibrated reset timer just crossed 00:00:00
                 var didExpireCalibration = false
                 for provider in AIProviderID.allCases {
@@ -574,7 +576,8 @@ final class HubViewModel: ObservableObject {
         let state = loaded ?? PersistedAppState()
         self.displayMode = state.displayMode
         self.menuBarFormat = state.menuBarFormat
-        self.isHUDVisible = state.isHUDVisible
+        // Always open visible on app launch so reopening the app always brings the HUD onto screen
+        self.isHUDVisible = true
         self.hudOpacity = state.hudOpacity
         self.isGhostClickThrough = state.isGhostClickThrough
         self.alwaysOnTop = state.alwaysOnTop

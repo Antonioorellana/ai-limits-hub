@@ -34,11 +34,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bindViewModel()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showAndUnlockHUD()
+        return true
+    }
+
+    @objc private func showAndUnlockHUD() {
+        viewModel.isGhostClickThrough = false
+        viewModel.isHUDVisible = true
+        applyHUDWindowFlags()
+    }
+
     private func setupGhostModeEscapeMonitors() {
         DistributedNotificationCenter.default().addObserver(
             self,
             selector: #selector(unlockGhostAction),
             name: Notification.Name("com.local.ailimitshub.unlockGhost"),
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(showAndUnlockHUD),
+            name: Notification.Name("com.local.ailimitshub.showHUD"),
             object: nil
         )
 
@@ -191,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupFloatingHUDPanel() {
         let rootView = FloatingHUDRootView(vm: viewModel)
         hudHostingView = NSHostingView(rootView: rootView)
+        hudHostingView.sizingOptions = []
         hudHostingView.translatesAutoresizingMaskIntoConstraints = true
 
         let initialSize = hudHostingView.fittingSize
@@ -271,6 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func resizeHUDPreservingTopRightAnchor() {
+        // Never resize the window while the user is clicking or dragging the HUD
+        guard NSEvent.pressedMouseButtons == 0 else { return }
         guard let hudPanel = hudPanel, let hosting = hudHostingView else { return }
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
@@ -413,12 +433,14 @@ struct DiagnosticJSONReport: Codable {
 
 @main
 struct AILimitsHubEntry {
+    private static var retainedDelegate: AppDelegate?
+
     static func main() {
         if CommandLine.arguments.contains("--dump-json") {
             runDiagnosticDump()
             return
         }
-        if CommandLine.arguments.contains("--unlock") {
+        if CommandLine.arguments.contains("--unlock") || CommandLine.arguments.contains("--show") {
             runForceUnlockGhostMode()
             return
         }
@@ -426,6 +448,7 @@ struct AILimitsHubEntry {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = MainActor.assumeIsolated { AppDelegate() }
+        retainedDelegate = delegate
         app.delegate = delegate
         app.run()
     }
@@ -442,12 +465,12 @@ struct AILimitsHubEntry {
             }
         }
         DistributedNotificationCenter.default().postNotificationName(
-            Notification.Name("com.local.ailimitshub.unlockGhost"),
+            Notification.Name("com.local.ailimitshub.showHUD"),
             object: nil,
             userInfo: nil,
             deliverImmediately: true
         )
-        print("Modo Fantasma desactivado.")
+        print("HUD visible y Modo Fantasma desactivado.")
     }
 
     private static func runDiagnosticDump() {

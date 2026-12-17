@@ -584,8 +584,23 @@ final class UsageScanner: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            return []
+        let maxBytesToRead: UInt64 = 4_000_000 // Read last 4MB for huge JSONL transcripts to prevent stalls
+        let content: String
+        if size > maxBytesToRead, url.pathExtension == "jsonl",
+           let fh = try? FileHandle(forReadingFrom: url) {
+            defer { try? fh.close() }
+            try? fh.seek(toOffset: size - maxBytesToRead)
+            let tailData = (try? fh.readToEnd()) ?? Data()
+            var rawTail = String(decoding: tailData, as: UTF8.self)
+            if let firstNewline = rawTail.firstIndex(of: "\n") {
+                rawTail = String(rawTail[rawTail.index(after: firstNewline)...])
+            }
+            content = rawTail
+        } else {
+            guard let full = try? String(contentsOf: url, encoding: .utf8) else {
+                return []
+            }
+            content = full
         }
         let parsed = parser(content)
 
