@@ -70,7 +70,7 @@ struct MenuBarPopoverView: View {
                                     .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                             }
-                            Text("\(snap.plan.primaryLabel) · \(HubViewModel.formatCountdown(to: snap.primaryResetDate, from: vm.now))")
+                            Text("\(snap.primaryWindowLabel) · \(HubViewModel.formatCountdown(to: snap.primaryResetDate, from: vm.now))")
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
@@ -244,6 +244,13 @@ struct ProviderSettingsRow: View {
     let provider: AIProviderID
     @ObservedObject var vm: HubViewModel
 
+    /// Calendar weekdays (1 = domingo) listed from Monday
+    static let weekdayOrder = [2, 3, 4, 5, 6, 7, 1]
+
+    static func weekdayName(_ weekday: Int) -> String {
+        ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"][(weekday - 1) % 7]
+    }
+
     var body: some View {
         let cfg = vm.config(for: provider)
         let presets = PlanPreset.presets(for: provider)
@@ -327,6 +334,32 @@ struct ProviderSettingsRow: View {
                             }
                         }
                         .frame(width: 135)
+                    }
+
+                    if activePreset.secondaryWindowKind == .weeklyRolling || activePreset.primaryWindowKind == .weeklyRolling {
+                        Picker("Semana reinicia:", selection: Binding(
+                            get: { cfg.weeklyResetWeekday ?? 0 },
+                            set: { vm.setWeeklyReset(for: provider, weekday: $0 == 0 ? nil : $0, hour: cfg.weeklyResetHour ?? 0) }
+                        )) {
+                            Text("Últimos 7 días").tag(0)
+                            ForEach(Self.weekdayOrder, id: \.self) { day in
+                                Text(Self.weekdayName(day)).tag(day)
+                            }
+                        }
+                        .frame(width: 210)
+                        .help("Día del reinicio semanal que muestra el panel oficial (p. ej. claude.ai → Uso)")
+
+                        if cfg.weeklyResetWeekday != nil {
+                            Picker("a las", selection: Binding(
+                                get: { cfg.weeklyResetHour ?? 0 },
+                                set: { vm.setWeeklyReset(for: provider, weekday: cfg.weeklyResetWeekday, hour: $0) }
+                            )) {
+                                ForEach(0..<24, id: \.self) { hour in
+                                    Text(String(format: "%02d:00", hour)).tag(hour)
+                                }
+                            }
+                            .frame(width: 110)
+                        }
                     }
 
                     Spacer()

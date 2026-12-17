@@ -68,6 +68,7 @@ final class HubViewModel: ObservableObject {
     private var clockTimer: Timer?
     private var scanTimer: Timer?
     private var rawCache: [AIProviderID: UsageScanner.RawScanResult] = [:]
+    private var isLoadingState = false
 
     private var configFileURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -144,6 +145,7 @@ final class HubViewModel: ObservableObject {
         cfg.syncedPercent = min(max(percent, 0), 100)
         cfg.syncedAt = timestamp
         cfg.syncedBaseAutoPrompts = currentPrompts
+        cfg.syncedBaseAutoPercent = currentSnap?.estimatedPercent
         if let mins = resetInMinutes, mins > 0 {
             cfg.syncedResetAt = timestamp.addingTimeInterval(Double(mins) * 60.0)
         } else {
@@ -160,6 +162,7 @@ final class HubViewModel: ObservableObject {
         cfg.syncedPercent = nil
         cfg.syncedAt = nil
         cfg.syncedBaseAutoPrompts = nil
+        cfg.syncedBaseAutoPercent = nil
         cfg.syncedResetAt = nil
         providerConfigs[provider] = cfg
         saveState()
@@ -201,6 +204,15 @@ final class HubViewModel: ObservableObject {
     func setBillingDay(for provider: AIProviderID, day: Int) {
         var cfg = config(for: provider)
         cfg.billingDayOfMonth = min(max(day, 1), 28)
+        providerConfigs[provider] = cfg
+        saveState()
+        recomputeSnapshotsFromCache()
+    }
+
+    func setWeeklyReset(for provider: AIProviderID, weekday: Int?, hour: Int) {
+        var cfg = config(for: provider)
+        cfg.weeklyResetWeekday = weekday.map { min(max($0, 1), 7) }
+        cfg.weeklyResetHour = min(max(hour, 0), 23)
         providerConfigs[provider] = cfg
         saveState()
         recomputeSnapshotsFromCache()
@@ -251,6 +263,7 @@ final class HubViewModel: ObservableObject {
                         updated.syncedPercent = nil
                         updated.syncedAt = nil
                         updated.syncedBaseAutoPrompts = nil
+                        updated.syncedBaseAutoPercent = nil
                         updated.syncedResetAt = nil
                         self.providerConfigs[provider] = updated
                         didExpireCalibration = true
@@ -320,19 +333,34 @@ final class HubViewModel: ObservableObject {
         let allEvents = (raw.events + manualEvents).sorted { $0.timestamp < $1.timestamp }
 
         // Compute Primary Window bounds & reset date
+        let weeklyAnchor: (weekday: Int, hour: Int)? = config.weeklyResetWeekday.map {
+            (weekday: $0, hour: config.weeklyResetHour ?? 0)
+        }
         let (primaryStart, autoPrimaryReset) = computeWindowBounds(
             kind: plan.primaryWindowKind,
             hours: plan.primaryWindowHours,
             billingDay: config.billingDayOfMonth,
+            weeklyAnchor: weeklyAnchor,
             events: allEvents,
             now: now
         )
+
+        // When the server reports its own window (Codex rate_limits), trust it over the preset
+        let windowHours: Double
+        let windowLabel: String
+        if let sq = raw.serverQuota, sq.primaryWindowMinutes > 0 {
+            windowHours = Double(sq.primaryWindowMinutes) / 60.0
+            windowLabel = Self.windowLabel(minutes: sq.primaryWindowMinutes)
+        } else {
+            windowHours = plan.primaryWindowHours
+            windowLabel = plan.primaryLabel
+        }
 
         var effectiveReset: Date?
         var effectiveStart: Date
         if let syncedReset = config.syncedResetAt, syncedReset > now {
             effectiveReset = syncedReset
-            effectiveStart = syncedReset.addingTimeInterval(-plan.primaryWindowHours * 3600.0)
+            effectiveStart = syncedReset.addingTimeInterval(-windowHours * 3600.0)
         } else if let sq = raw.serverQuota, let srvReset = sq.primaryResetsAt {
             if srvReset > now {
                 effectiveReset = srvReset
@@ -366,13 +394,16 @@ final class HubViewModel: ObservableObject {
         // Blend prompt/step quota and token quota so multi-step coding agents reflect real load
         let promptPct = (primaryWeightedUnits / Double(primaryLimit)) * 100.0
         var tokenPct = 0.0
-        if plan.defaultTokenBudget > 0 {
+        if plan.estimatesFromTokensOnly && plan.defaultTokenBudget > 0 {
+            tokenPct = (costWeightedTokens(primaryEvents) / Double(plan.defaultTokenBudget)) * 100.0
+        } else if plan.defaultTokenBudget > 0 {
             let effectiveTokens = Double(primaryTokensIn)
                 + Double(primaryTokensOut) * 2.5
                 + Double(primaryTokensCache) * 0.015
             tokenPct = (effectiveTokens / Double(plan.defaultTokenBudget)) * 100.0
         }
-        var autoPercent = max(promptPct, tokenPct)
+        var autoPercent = plan.estimatesFromTokensOnly ? tokenPct : max(promptPct, tokenPct)
+        var primarySource: QuotaSource = .estimated
 
         // If official server-reported quota exists (e.g. Codex rate_limits), prefer exact server %
         if let sq = raw.serverQuota {
@@ -380,11 +411,13 @@ final class HubViewModel: ObservableObject {
                 if srvReset > now {
                     let extraManualAfter = config.manualPromptTimestamps.filter { $0 > sq.timestamp }.count
                     autoPercent = sq.primaryUsedPercent + (Double(extraManualAfter) / Double(primaryLimit)) * 100.0
+                    primarySource = .official
                 } else {
                     autoPercent = promptPct
                 }
             } else {
                 autoPercent = sq.primaryUsedPercent
+                primarySource = .official
             }
         }
 
@@ -401,9 +434,16 @@ final class HubViewModel: ObservableObject {
             }
             if stillValid {
                 isCalibrated = true
-                let basePrompts = config.syncedBaseAutoPrompts ?? primaryPrompts
-                let deltaPrompts = max(0, primaryPrompts - basePrompts)
-                let deltaPct = (Double(deltaPrompts) / Double(primaryLimit)) * 100.0
+                primarySource = .calibrated
+                // Add what the estimate grew since the sync; old syncs only stored a prompt count
+                let deltaPct: Double
+                if let basePct = config.syncedBaseAutoPercent {
+                    deltaPct = max(0, autoPercent - basePct)
+                } else {
+                    let basePrompts = config.syncedBaseAutoPrompts ?? primaryPrompts
+                    let deltaPrompts = max(0, primaryPrompts - basePrompts)
+                    deltaPct = (Double(deltaPrompts) / Double(primaryLimit)) * 100.0
+                }
                 finalPrimaryPercent = syncedPct + deltaPct
             }
         }
@@ -413,6 +453,7 @@ final class HubViewModel: ObservableObject {
             kind: plan.secondaryWindowKind,
             hours: plan.secondaryWindowKind == .weeklyRolling ? 168 : 24,
             billingDay: config.billingDayOfMonth,
+            weeklyAnchor: weeklyAnchor,
             events: allEvents,
             now: now
         )
@@ -421,16 +462,22 @@ final class HubViewModel: ObservableObject {
         let secondaryWeighted = secondaryEvents.reduce(0.0) { $0 + ($1.isUserPrompt ? 1.0 : $1.weight) }
         let secondaryLimit = max(1, config.customSecondaryLimit ?? plan.defaultSecondaryLimit)
         var secondaryPercent = (secondaryWeighted / Double(secondaryLimit)) * 100.0
+        if plan.secondaryTokenBudget > 0 {
+            secondaryPercent = (costWeightedTokens(secondaryEvents) / Double(plan.secondaryTokenBudget)) * 100.0
+        }
         var finalSecondaryReset = secondaryReset
+        var secondarySource: QuotaSource = .estimated
 
         if let sq = raw.serverQuota, let srvSecPct = sq.secondaryUsedPercent {
             if let srvSecReset = sq.secondaryResetsAt {
                 if srvSecReset > now {
                     secondaryPercent = srvSecPct
                     finalSecondaryReset = srvSecReset
+                    secondarySource = .official
                 }
             } else {
                 secondaryPercent = srvSecPct
+                secondarySource = .official
             }
         }
 
@@ -446,7 +493,7 @@ final class HubViewModel: ObservableObject {
         var paceWarning: String? = nil
         if finalPrimaryPercent >= 30, finalPrimaryPercent < 100,
            let resetDate = effectiveReset {
-            let totalWindowSec = max(60.0, plan.primaryWindowHours * 3600.0)
+            let totalWindowSec = max(60.0, windowHours * 3600.0)
             let remainingSec = max(0.0, resetDate.timeIntervalSince(now))
             let elapsedSec = max(300.0, totalWindowSec - remainingSec)
             let ratePerSec = finalPrimaryPercent / elapsedSec
@@ -467,17 +514,21 @@ final class HubViewModel: ObservableObject {
             plan: plan,
             isLocalSourceDetected: raw.isDetected,
             localSourceCountText: raw.sourceSummary,
+            primaryWindowLabel: windowLabel,
             primaryUsedPrompts: primaryPrompts,
             primaryLimitPrompts: primaryLimit,
             primaryTokensIn: primaryTokensIn,
             primaryTokensOut: primaryTokensOut,
             primaryTokensCache: primaryTokensCache,
             primaryPercent: finalPrimaryPercent,
+            estimatedPercent: autoPercent,
+            primarySource: primarySource,
             primaryResetDate: effectiveReset,
             secondaryUsedPrompts: secondaryPrompts,
             secondaryLimitPrompts: secondaryLimit,
             secondaryPercent: secondaryPercent,
             secondaryResetDate: finalSecondaryReset,
+            secondarySource: secondarySource,
             topModels: topModels,
             lastActivityDate: allEvents.last?.timestamp,
             isCalibrated: isCalibrated,
@@ -489,6 +540,7 @@ final class HubViewModel: ObservableObject {
         kind: WindowKind,
         hours: Double,
         billingDay: Int,
+        weeklyAnchor: (weekday: Int, hour: Int)? = nil,
         events: [UsageEvent],
         now: Date
     ) -> (start: Date, reset: Date?) {
@@ -527,6 +579,22 @@ final class HubViewModel: ObservableObject {
             return (startOfToday, nextMidnight)
 
         case .weeklyRolling:
+            // Fixed weekly reset (e.g. Claude: lunes 15:00) when the user configured it
+            if let anchor = weeklyAnchor {
+                var match = DateComponents()
+                match.weekday = anchor.weekday
+                match.hour = anchor.hour
+                match.minute = 0
+                match.second = 0
+                // Most recent anchor at or before now (nudge 1s so an exact hit counts)
+                let start = cal.nextDate(
+                    after: now.addingTimeInterval(1),
+                    matching: match,
+                    matchingPolicy: .nextTime,
+                    direction: .backward
+                ) ?? now.addingTimeInterval(-7 * 86400)
+                return (start, cal.date(byAdding: .day, value: 7, to: start))
+            }
             let winSec = 7.0 * 86400.0
             let start = now.addingTimeInterval(-winSec)
             let inWin = events.filter { $0.timestamp >= start && $0.timestamp <= now }
@@ -552,6 +620,19 @@ final class HubViewModel: ObservableObject {
         case .sharedWorkspacePool:
             let start = now.addingTimeInterval(-24 * 3600.0)
             return (start, nil)
+        }
+    }
+
+    /// Tokens weighted like API pricing (cache write 1.25x, output 5x, cache read 0.1x),
+    /// scaled by model size, as a proxy for how plans meter agent usage.
+    static func costWeightedTokens(_ events: [UsageEvent]) -> Double {
+        events.reduce(0.0) { acc, ev in
+            let model = ev.model.lowercased()
+            let modelFactor = model.contains("haiku") ? 0.2 : (model.contains("sonnet") ? 0.6 : 1.0)
+            let units = Double(ev.inputTokens) * 1.25
+                + Double(ev.outputTokens) * 5.0
+                + Double(ev.cacheTokens) * 0.1
+            return acc + units * modelFactor
         }
     }
 
@@ -597,6 +678,12 @@ final class HubViewModel: ObservableObject {
         return "\(count)"
     }
 
+    static func windowLabel(minutes: Int) -> String {
+        if minutes % 1440 == 0 && minutes >= 10080 { return "Semanal (\(minutes / 1440)d)" }
+        if minutes % 60 == 0 { return "Ventana \(minutes / 60)h" }
+        return "Ventana \(minutes)m"
+    }
+
     private static func formatShortMinutes(_ mins: Int) -> String {
         if mins >= 60 {
             return "\(mins / 60)h \(mins % 60)m"
@@ -607,6 +694,12 @@ final class HubViewModel: ObservableObject {
     // MARK: - Persistence
 
     private func loadState() {
+        // The didSet observers below call saveState(); without this guard the first
+        // assignment wrote config.json with providerConfigs still empty, wiping the
+        // saved plans, calibrations and manual +1 prompts on every launch.
+        isLoadingState = true
+        defer { isLoadingState = false }
+
         var loaded: PersistedAppState? = nil
         if let data = try? Data(contentsOf: configFileURL),
            let decoded = try? JSONDecoder().decode(PersistedAppState.self, from: data) {
@@ -633,6 +726,7 @@ final class HubViewModel: ObservableObject {
     }
 
     private func saveState() {
+        guard !isLoadingState else { return }
         var rawDict: [String: ProviderConfig] = [:]
         for (k, v) in providerConfigs {
             rawDict[k.rawValue] = v

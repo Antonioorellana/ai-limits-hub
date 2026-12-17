@@ -143,6 +143,10 @@ struct PlanPreset: Identifiable, Hashable {
     let secondaryWindowKind: WindowKind
     let defaultSecondaryLimit: Int     // Weekly or monthly prompts/requests
     let notes: String
+    /// Cost-weighted token budget for the secondary window (0 = use prompt limit)
+    var secondaryTokenBudget: Int = 0
+    /// Estimate % only from cost-weighted tokens (agentic tools emit many responses per prompt)
+    var estimatesFromTokensOnly: Bool = false
 
     static func presets(for provider: AIProviderID) -> [PlanPreset] {
         switch provider {
@@ -244,11 +248,13 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 45,
-                    defaultTokenBudget: 1_500_000,
-                    secondaryLabel: "Semanal (7d)",
+                    defaultTokenBudget: 12_000_000,
+                    secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 320,
-                    notes: "Bloque de 5h desde el primer mensaje + límite semanal"
+                    notes: "Estimado por tokens; calibrado con claude.ai (sesión 5h + semanal)",
+                    secondaryTokenBudget: 95_000_000,
+                    estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
                     id: "claude_max5",
@@ -258,11 +264,13 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 225,
-                    defaultTokenBudget: 7_500_000,
-                    secondaryLabel: "Semanal (7d)",
+                    defaultTokenBudget: 60_000_000,
+                    secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 1600,
-                    notes: "5x capacidad Pro para Claude Code y Opus/Sonnet"
+                    notes: "Estimado: 5x Pro. Sincroniza con claude.ai para afinar",
+                    secondaryTokenBudget: 475_000_000,
+                    estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
                     id: "claude_max20",
@@ -272,11 +280,13 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 900,
-                    defaultTokenBudget: 30_000_000,
-                    secondaryLabel: "Semanal (7d)",
+                    defaultTokenBudget: 240_000_000,
+                    secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 6400,
-                    notes: "20x capacidad Pro para sesiones intensivas de agentes"
+                    notes: "Estimado: 20x Pro. Sincroniza con claude.ai para afinar",
+                    secondaryTokenBudget: 1_900_000_000,
+                    estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
                     id: "claude_free",
@@ -286,11 +296,13 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 15,
-                    defaultTokenBudget: 350_000,
-                    secondaryLabel: "Semanal (7d)",
+                    defaultTokenBudget: 2_400_000,
+                    secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 80,
-                    notes: "Plan gratuito con ventana de 5 horas"
+                    notes: "Estimado. Sincroniza con claude.ai para afinar",
+                    secondaryTokenBudget: 19_000_000,
+                    estimatesFromTokensOnly: true
                 )
             ]
 
@@ -493,6 +505,11 @@ struct ProviderConfig: Codable, Equatable {
     var syncedAt: Date?
     var syncedBaseAutoPrompts: Int?
     var syncedResetAt: Date?
+    var syncedBaseAutoPercent: Double?
+
+    // Fixed weekly reset (Calendar weekday 1 = domingo ... 7 = sábado). nil = rolling 7 days
+    var weeklyResetWeekday: Int?
+    var weeklyResetHour: Int?
 
     // Timestamps of manually logged "+1" web prompts (automatically age out!)
     var manualPromptTimestamps: [Date] = []
@@ -510,6 +527,36 @@ struct ProviderConfig: Codable, Equatable {
             syncedResetAt: nil,
             manualPromptTimestamps: []
         )
+    }
+}
+
+enum QuotaSource: String {
+    case official    // reported by the provider's server
+    case calibrated  // synced by hand with the official dashboard
+    case estimated   // computed from local logs
+
+    var tag: String {
+        switch self {
+        case .official: return "OFICIAL"
+        case .calibrated: return "SYNC"
+        case .estimated: return "EST."
+        }
+    }
+
+    var tagColor: Color {
+        switch self {
+        case .official: return Color(red: 0.16, green: 0.84, blue: 0.62)
+        case .calibrated: return .cyan
+        case .estimated: return Color.white.opacity(0.45)
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .official: return "Dato oficial informado por el servidor"
+        case .calibrated: return "Sincronizado a mano con el panel oficial"
+        case .estimated: return "Estimación a partir de los logs locales; puede diferir del panel oficial"
+        }
     }
 }
 
@@ -573,6 +620,8 @@ struct ProviderSnapshot: Identifiable {
     let plan: PlanPreset
     let isLocalSourceDetected: Bool
     let localSourceCountText: String
+    /// Label of the primary window actually in use (server-reported when available)
+    let primaryWindowLabel: String
 
     // Primary quota window (e.g. 5h block, 3h rolling, daily, or monthly)
     let primaryUsedPrompts: Int
@@ -581,6 +630,8 @@ struct ProviderSnapshot: Identifiable {
     let primaryTokensOut: Int
     let primaryTokensCache: Int
     let primaryPercent: Double       // 0...100+
+    let estimatedPercent: Double     // auto estimate before any manual calibration
+    let primarySource: QuotaSource
     let primaryResetDate: Date?      // nil if shared Workspace pool or idle block
 
     // Secondary quota window (e.g. 7-day weekly or daily pace)
@@ -588,6 +639,7 @@ struct ProviderSnapshot: Identifiable {
     let secondaryLimitPrompts: Int
     let secondaryPercent: Double
     let secondaryResetDate: Date?
+    let secondarySource: QuotaSource
 
     // Top active models seen in recent window
     let topModels: [String]

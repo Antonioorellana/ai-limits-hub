@@ -506,8 +506,10 @@ final class UsageScanner: @unchecked Sendable {
             }
 
             if payloadType == "user_message" || (topType == "response_item" && role == "user") {
-                // Only count response_item(role:user) so each user prompt is counted once
-                if topType == "response_item" && role == "user" {
+                // Only count response_item(role:user) so each user prompt is counted once,
+                // skipping context Codex injects itself (environment, AGENTS.md, heartbeats, history)
+                if topType == "response_item" && role == "user"
+                    && Self.isHumanCodexPrompt(payload["content"]) {
                     events.append(UsageEvent(
                         timestamp: date,
                         isUserPrompt: true,
@@ -561,6 +563,24 @@ final class UsageScanner: @unchecked Sendable {
             }
         }
         return (events, latestQuota)
+    }
+
+    /// A Codex `role: user` message is a real prompt unless its first text block is
+    /// context the client injected: XML-style blocks (`<environment_context>`,
+    /// `<heartbeat>`, ...), AGENTS.md instructions, or a replayed agent history.
+    static func isHumanCodexPrompt(_ rawContent: Any?) -> Bool {
+        let blocks = (rawContent as? [[String: Any]]) ?? []
+        guard let firstText = blocks.lazy.compactMap({ $0["text"] as? String }).first else {
+            return !blocks.isEmpty // image-only prompt
+        }
+        let text = firstText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return false }
+        if text.hasPrefix("<") { return false }
+        if text.hasPrefix("# AGENTS.md instructions") { return false }
+        if text.hasPrefix("The following is the Codex agent history") { return false }
+        // Messages relayed between Codex agents: "[117] assistant: Agent message from ..."
+        if text.hasPrefix("["), text.prefix(80).contains("Agent message from") { return false }
+        return true
     }
 
     // MARK: - 5. Google Gemini CLI (~/.gemini/tmp/**/chats/session-*.json)
@@ -670,7 +690,8 @@ final class UsageScanner: @unchecked Sendable {
         }
         lock.unlock()
 
-        let maxBytesToRead: UInt64 = 4_000_000
+        // Files are only re-read when they change; a 4 MB tail dropped early-week usage of long sessions
+        let maxBytesToRead: UInt64 = 32_000_000
         let content: String
         if size > maxBytesToRead, url.pathExtension == "jsonl",
            let fh = try? FileHandle(forReadingFrom: url) {

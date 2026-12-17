@@ -30,6 +30,8 @@ mkdir -p "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/AILimitsHub"
 chmod +x "$APP_DIR/Contents/MacOS/AILimitsHub"
+# App icon (regenerate with: xcrun swift scripts/make-icon.swift <png>, then iconutil)
+cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -42,6 +44,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <string>AI Limits Hub</string>
     <key>CFBundleExecutable</key>
     <string>AILimitsHub</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.local.ailimitshub</string>
     <key>CFBundleInfoDictionaryVersion</key>

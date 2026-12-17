@@ -469,6 +469,9 @@ struct DiagnosticJSONReport: Codable {
         let resetCountdown: String
         let secondaryWindow: String
         let secondaryPercent: Double
+        let secondaryResetCountdown: String
+        let primarySource: String
+        let secondarySource: String
         let topModels: [String]
     }
     let generatedAt: String
@@ -561,7 +564,7 @@ struct AILimitsHubEntry {
                 plan: plan.name,
                 localDetected: snap.isLocalSourceDetected,
                 sourceSummary: snap.localSourceCountText,
-                primaryWindow: plan.primaryLabel,
+                primaryWindow: snap.primaryWindowLabel,
                 primaryPromptsUsed: snap.primaryUsedPrompts,
                 primaryPromptsLimit: snap.primaryLimitPrompts,
                 primaryPercent: round(snap.primaryPercent * 10) / 10.0,
@@ -571,6 +574,11 @@ struct AILimitsHubEntry {
                 resetCountdown: countdown,
                 secondaryWindow: plan.secondaryLabel,
                 secondaryPercent: round(snap.secondaryPercent * 10) / 10.0,
+                secondaryResetCountdown: MainActor.assumeIsolated {
+                    HubViewModel.formatCountdown(to: snap.secondaryResetDate, from: now)
+                },
+                primarySource: snap.primarySource.rawValue,
+                secondarySource: snap.secondarySource.rawValue,
                 topModels: snap.topModels
             ))
         }

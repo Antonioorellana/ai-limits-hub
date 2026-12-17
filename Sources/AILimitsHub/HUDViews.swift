@@ -190,7 +190,7 @@ struct PillHUDView: View {
                                 Text(snap.provider.shortCode)
                                     .font(.system(size: 10, weight: .bold, design: .rounded))
                                     .foregroundStyle(.white.opacity(0.92))
-                                Text("\(Int(round(snap.effectivePercent)))%")
+                                Text("\(snap.primarySource == .estimated ? "~" : "")\(Int(round(snap.effectivePercent)))%")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(snap.healthLevel == .calm ? .white.opacity(0.85) : snap.healthLevel.color)
                             }
@@ -260,6 +260,11 @@ struct PillHUDView: View {
                     lineWidth: 1
                 )
         )
+        .contextMenu {
+            Button("Expandir HUD") { vm.displayMode = .compact }
+            Divider()
+            Button("Salir de AI Limits Hub") { NSApplication.shared.terminate(nil) }
+        }
     }
 }
 
@@ -501,6 +506,19 @@ struct CardsHUDView: View {
             }
             .buttonStyle(.plain)
             .help("Minimizar a modo Píldora")
+
+            // Quit button
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Color(red: 0.96, green: 0.45, blue: 0.45))
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .help("Salir de AI Limits Hub")
         }
     }
 
@@ -625,7 +643,7 @@ struct ProviderHUDCard: View {
 
                     // Window & Live Reset Countdown + Clock Hour
                     HStack(spacing: 4) {
-                        Text(snap.plan.primaryLabel)
+                        Text(snap.primaryWindowLabel)
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.58))
 
@@ -654,11 +672,10 @@ struct ProviderHUDCard: View {
                 // Right Column: Used % + Remaining %
                 VStack(alignment: .trailing, spacing: 1) {
                     HStack(spacing: 3) {
-                        if snap.isCalibrated {
-                            Image(systemName: "scope")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.cyan)
-                        }
+                        Text(snap.primarySource.tag)
+                            .font(.system(size: 7.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(snap.primarySource.tagColor)
+                            .help(snap.primarySource.help)
                         Text("\(usedPctInt)%")
                             .font(.system(size: 16, weight: .heavy, design: .monospaced))
                             .foregroundStyle(percentTextColor)
@@ -680,9 +697,10 @@ struct ProviderHUDCard: View {
 
             // Row 3: Secondary Weekly/Daily Bar + Prompts + Quick Action Buttons
             HStack(spacing: 6) {
-                Text("\(snap.plan.secondaryLabel): \(Int(round(min(snap.secondaryPercent, 999))))%")
+                Text("\(snap.plan.secondaryLabel): \(snap.secondarySource == .estimated ? "~" : "")\(Int(round(min(snap.secondaryPercent, 999))))%")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.58))
+                    .help("\(snap.secondarySource.help). Reinicio: \(HubViewModel.formatCountdown(to: snap.secondaryResetDate, from: now))")
 
                 DeterministicQuotaBar(
                     ratio: snap.secondaryPercent / 100.0,
