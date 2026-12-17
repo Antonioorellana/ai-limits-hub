@@ -248,12 +248,12 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 45,
-                    defaultTokenBudget: 12_000_000,
+                    defaultTokenBudget: 6_600_000,
                     secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 320,
                     notes: "Estimado por tokens; calibrado con claude.ai (sesión 5h + semanal)",
-                    secondaryTokenBudget: 95_000_000,
+                    secondaryTokenBudget: 49_000_000,
                     estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
@@ -264,12 +264,12 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 225,
-                    defaultTokenBudget: 60_000_000,
+                    defaultTokenBudget: 33_000_000,
                     secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 1600,
                     notes: "Estimado: 5x Pro. Sincroniza con claude.ai para afinar",
-                    secondaryTokenBudget: 475_000_000,
+                    secondaryTokenBudget: 245_000_000,
                     estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
@@ -280,12 +280,12 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 900,
-                    defaultTokenBudget: 240_000_000,
+                    defaultTokenBudget: 132_000_000,
                     secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 6400,
                     notes: "Estimado: 20x Pro. Sincroniza con claude.ai para afinar",
-                    secondaryTokenBudget: 1_900_000_000,
+                    secondaryTokenBudget: 980_000_000,
                     estimatesFromTokensOnly: true
                 ),
                 PlanPreset(
@@ -296,12 +296,12 @@ struct PlanPreset: Identifiable, Hashable {
                     primaryWindowKind: .sessionBlockHours,
                     primaryWindowHours: 5,
                     defaultPrimaryLimit: 15,
-                    defaultTokenBudget: 2_400_000,
+                    defaultTokenBudget: 1_320_000,
                     secondaryLabel: "Semanal",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 80,
                     notes: "Estimado. Sincroniza con claude.ai para afinar",
-                    secondaryTokenBudget: 19_000_000,
+                    secondaryTokenBudget: 9_800_000,
                     estimatesFromTokensOnly: true
                 )
             ]

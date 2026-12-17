@@ -623,15 +623,16 @@ final class HubViewModel: ObservableObject {
         }
     }
 
-    /// Tokens weighted like API pricing (cache write 1.25x, output 5x, cache read 0.1x),
-    /// scaled by model size, as a proxy for how plans meter agent usage.
+    /// Tokens weighted roughly like API pricing (cache write 1.25x, output 5x), scaled by
+    /// model size. Cache reads weigh 0.03x: fitted to three claude.ai readings (23/28/35%)
+    /// within 0.3 points, where the API's 0.1x overestimated long-context turns.
     static func costWeightedTokens(_ events: [UsageEvent]) -> Double {
         events.reduce(0.0) { acc, ev in
             let model = ev.model.lowercased()
             let modelFactor = model.contains("haiku") ? 0.2 : (model.contains("sonnet") ? 0.6 : 1.0)
             let units = Double(ev.inputTokens) * 1.25
                 + Double(ev.outputTokens) * 5.0
-                + Double(ev.cacheTokens) * 0.1
+                + Double(ev.cacheTokens) * 0.03
             return acc + units * modelFactor
         }
     }
