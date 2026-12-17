@@ -360,43 +360,43 @@ struct PlanPreset: Identifiable, Hashable {
                     id: "gpt_plus",
                     provider: .chatgpt,
                     name: "ChatGPT Plus",
-                    primaryLabel: "Ventana 3h",
+                    primaryLabel: "Ventana 5h",
                     primaryWindowKind: .rollingHours,
-                    primaryWindowHours: 3,
+                    primaryWindowHours: 5,
                     defaultPrimaryLimit: 80,
-                    defaultTokenBudget: 1_200_000,
-                    secondaryLabel: "Semanal (Reasoning/Codex)",
+                    defaultTokenBudget: 1_800_000,
+                    secondaryLabel: "Semanal (7d)",
                     secondaryWindowKind: .weeklyRolling,
-                    defaultSecondaryLimit: 250,
-                    notes: "80 msgs / 3h + cuota semanal de razonamiento y Codex"
+                    defaultSecondaryLimit: 300,
+                    notes: "Cuota 5h + límite semanal de ChatGPT Plus y Codex"
                 ),
                 PlanPreset(
                     id: "gpt_pro",
                     provider: .chatgpt,
                     name: "ChatGPT Pro",
-                    primaryLabel: "Ventana 3h",
+                    primaryLabel: "Ventana 5h",
                     primaryWindowKind: .rollingHours,
-                    primaryWindowHours: 3,
+                    primaryWindowHours: 5,
                     defaultPrimaryLimit: 400,
-                    defaultTokenBudget: 8_000_000,
+                    defaultTokenBudget: 10_000_000,
                     secondaryLabel: "Semanal (7d)",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 2500,
-                    notes: "Acceso ampliado a modelos Pro, o3 y Codex"
+                    notes: "Acceso ampliado a modelos Pro y Codex"
                 ),
                 PlanPreset(
                     id: "gpt_team",
                     provider: .chatgpt,
                     name: "ChatGPT Team",
-                    primaryLabel: "Ventana 3h",
+                    primaryLabel: "Ventana 5h",
                     primaryWindowKind: .rollingHours,
-                    primaryWindowHours: 3,
+                    primaryWindowHours: 5,
                     defaultPrimaryLimit: 160,
-                    defaultTokenBudget: 2_400_000,
+                    defaultTokenBudget: 3_600_000,
                     secondaryLabel: "Semanal (7d)",
                     secondaryWindowKind: .weeklyRolling,
                     defaultSecondaryLimit: 600,
-                    notes: "Doble límite respecto a ChatGPT Plus"
+                    notes: "Doble capacidad respecto a ChatGPT Plus"
                 ),
                 PlanPreset(
                     id: "gpt_free",
@@ -511,6 +511,17 @@ struct ProviderConfig: Codable, Equatable {
             manualPromptTimestamps: []
         )
     }
+}
+
+struct ServerReportedQuota: Sendable {
+    let timestamp: Date
+    let planType: String?
+    let primaryUsedPercent: Double
+    let primaryWindowMinutes: Int
+    let primaryResetsAt: Date?
+    let secondaryUsedPercent: Double?
+    let secondaryWindowMinutes: Int?
+    let secondaryResetsAt: Date?
 }
 
 struct UsageEvent: Sendable {

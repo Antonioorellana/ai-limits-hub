@@ -13,13 +13,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var hudPanel: FloatingHUDPanel!
-    private var hudHostingView: NSHostingView<FloatingHUDRootView>!
+    private var hudHostingController: NSHostingController<FloatingHUDRootView>!
     private var settingsWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     private var globalFlagsMonitor: Any?
     private var localFlagsMonitor: Any?
     private var lastOptionTapTime: Date = .distantPast
     private var wasOptionDown: Bool = false
+    private var isProgrammaticFrameChange: Bool = false
 
     private let originXKey = "AILimitsHub.hudOriginX"
     private let originYKey = "AILimitsHub.hudOriginY"
@@ -42,6 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showAndUnlockHUD() {
         viewModel.isGhostClickThrough = false
         viewModel.isHUDVisible = true
+        syncHUDSizeAndKeepOnScreen()
+        applyHUDWindowFlags()
+    }
+
+    @objc private func resetPositionAndShowHUD() {
+        UserDefaults.standard.removeObject(forKey: hasSavedOriginKey)
+        viewModel.isGhostClickThrough = false
+        viewModel.isHUDVisible = true
+        syncHUDSizeAndKeepOnScreen()
+        snapHUD(to: .topRight)
         applyHUDWindowFlags()
     }
 
@@ -56,6 +67,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self,
             selector: #selector(showAndUnlockHUD),
             name: Notification.Name("com.local.ailimitshub.showHUD"),
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(resetPositionAndShowHUD),
+            name: Notification.Name("com.local.ailimitshub.resetHUD"),
             object: nil
         )
 
@@ -76,12 +93,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let relevant = flags.intersection([.option, .command, .control, .shift])
         let isOptionHeld = flags.contains(.option)
 
-        // Holding Option (⌥) temporarily makes the HUD clickable even in Ghost Mode
         if viewModel.isGhostClickThrough {
             hudPanel?.ignoresMouseEvents = !isOptionHeld
         }
 
-        // Double-tapping Option (⌥ + ⌥ within 0.45s) immediately disables Ghost Mode
         if relevant == .option && !wasOptionDown {
             let now = Date()
             if now.timeIntervalSince(lastOptionTapTime) < 0.45 {
@@ -124,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let menu = NSMenu()
             let toggleTitle = viewModel.isHUDVisible ? "Ocultar HUD Flotante" : "Mostrar HUD Flotante"
             menu.addItem(withTitle: toggleTitle, action: #selector(toggleHUDMenuAction), keyEquivalent: "h")
+            menu.addItem(withTitle: "Centrar arriba a la derecha", action: #selector(resetPositionAndShowHUD), keyEquivalent: "0")
             if viewModel.isGhostClickThrough {
                 menu.addItem(withTitle: "Desbloquear Modo Fantasma", action: #selector(unlockGhostAction), keyEquivalent: "u")
             }
@@ -207,14 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupFloatingHUDPanel() {
         let rootView = FloatingHUDRootView(vm: viewModel)
-        hudHostingView = NSHostingView(rootView: rootView)
-        hudHostingView.sizingOptions = []
-        hudHostingView.translatesAutoresizingMaskIntoConstraints = true
+        hudHostingController = NSHostingController(rootView: rootView)
+        hudHostingController.sizingOptions = [.intrinsicContentSize]
 
-        let initialSize = hudHostingView.fittingSize
+        let measured = hudHostingController.sizeThatFits(in: NSSize(width: 1200, height: 2400))
         let startSize = NSSize(
-            width: max(initialSize.width, 336),
-            height: max(initialSize.height, 120)
+            width: max(measured.width, 368),
+            height: max(measured.height, 260)
         )
 
         hudPanel = FloatingHUDPanel(
@@ -223,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
+        hudPanel.contentViewController = hudHostingController
         hudPanel.isFloatingPanel = true
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
@@ -230,9 +246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.hidesOnDeactivate = false
         hudPanel.isMovableByWindowBackground = true
         hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        hudPanel.contentView = hudHostingView
 
-        restoreOrSnapInitialOrigin(size: startSize)
+        restoreOrSnapInitialOrigin()
         applyHUDWindowFlags()
 
         NotificationCenter.default.addObserver(
@@ -244,31 +259,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func hudWindowDidMove(_ notification: Notification) {
+        guard !isProgrammaticFrameChange else { return }
         let origin = hudPanel.frame.origin
         UserDefaults.standard.set(Double(origin.x), forKey: originXKey)
         UserDefaults.standard.set(Double(origin.y), forKey: originYKey)
         UserDefaults.standard.set(true, forKey: hasSavedOriginKey)
     }
 
-    private func restoreOrSnapInitialOrigin(size: NSSize) {
-        if UserDefaults.standard.bool(forKey: hasSavedOriginKey) {
-            let x = UserDefaults.standard.double(forKey: originXKey)
-            let y = UserDefaults.standard.double(forKey: originYKey)
-            let candidate = NSRect(origin: NSPoint(x: x, y: y), size: size)
-            let onAnyScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(candidate) }
-            if onAnyScreen {
-                hudPanel.setFrameOrigin(candidate.origin)
-                return
-            }
+    private func restoreOrSnapInitialOrigin() {
+        let ideal = measuredIdealHUDSize()
+        if UserDefaults.standard.bool(forKey: hasSavedOriginKey),
+           let screen = NSScreen.main ?? NSScreen.screens.first {
+            let vis = screen.visibleFrame
+            var x = CGFloat(UserDefaults.standard.double(forKey: originXKey))
+            var y = CGFloat(UserDefaults.standard.double(forKey: originYKey))
+            x = min(max(x, vis.minX + 12), vis.maxX - ideal.width - 12)
+            y = min(max(y, vis.minY + 12), vis.maxY - ideal.height - 12)
+            isProgrammaticFrameChange = true
+            hudPanel.setFrame(NSRect(x: x, y: y, width: ideal.width, height: ideal.height), display: true)
+            isProgrammaticFrameChange = false
+            return
         }
         snapHUD(to: .topRight)
     }
 
+    private func measuredIdealHUDSize() -> NSSize {
+        guard let controller = hudHostingController else {
+            return NSSize(width: 368, height: 420)
+        }
+        // Refresh rootView reference so NSHostingController evaluates latest @ObservedObject state
+        controller.rootView = FloatingHUDRootView(vm: viewModel)
+        let ideal = controller.sizeThatFits(in: NSSize(width: 1400, height: 3000))
+        return NSSize(
+            width: ceil(max(ideal.width, 180)),
+            height: ceil(max(ideal.height, 44))
+        )
+    }
+
     private func snapHUD(to corner: HUDCorner) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard let screen = hudPanel?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let vis = screen.visibleFrame
-        let size = hudPanel.frame.size
-        let margin: CGFloat = 18
+        let size = measuredIdealHUDSize()
+        let margin: CGFloat = 16
 
         let newOrigin: NSPoint
         switch corner {
@@ -282,43 +314,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             newOrigin = NSPoint(x: vis.minX + margin, y: vis.minY + margin)
         }
 
-        hudPanel.setFrameOrigin(newOrigin)
+        isProgrammaticFrameChange = true
+        hudPanel.setFrame(NSRect(origin: newOrigin, size: size), display: true)
+        isProgrammaticFrameChange = false
+
         UserDefaults.standard.set(Double(newOrigin.x), forKey: originXKey)
         UserDefaults.standard.set(Double(newOrigin.y), forKey: originYKey)
         UserDefaults.standard.set(true, forKey: hasSavedOriginKey)
     }
 
-    private func resizeHUDPreservingTopRightAnchor() {
-        // Never resize the window while the user is clicking or dragging the HUD
+    private func syncHUDSizeAndKeepOnScreen() {
+        // Never resize while the user is actively pressing or dragging the mouse
         guard NSEvent.pressedMouseButtons == 0 else { return }
-        guard let hudPanel = hudPanel, let hosting = hudHostingView else { return }
-        hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        guard fitting.width > 20, fitting.height > 20 else { return }
+        guard let hudPanel = hudPanel else { return }
 
+        let ideal = measuredIdealHUDSize()
         let oldFrame = hudPanel.frame
-        if abs(oldFrame.width - fitting.width) < 1 && abs(oldFrame.height - fitting.height) < 1 {
+        let screen = hudPanel.screen ?? NSScreen.main ?? NSScreen.screens.first
+
+        var newX = oldFrame.origin.x
+        var newY = oldFrame.maxY - ideal.height // Keep top edge anchored so cards expand downward
+
+        if let vis = screen?.visibleFrame {
+            if oldFrame.midX > vis.midX {
+                newX = oldFrame.maxX - ideal.width
+            }
+            newX = min(max(newX, vis.minX + 10), max(vis.minX + 10, vis.maxX - ideal.width - 10))
+            newY = min(max(newY, vis.minY + 10), max(vis.minY + 10, vis.maxY - ideal.height - 10))
+        }
+
+        let targetFrame = NSRect(x: round(newX), y: round(newY), width: ideal.width, height: ideal.height)
+        if abs(oldFrame.origin.x - targetFrame.origin.x) < 1,
+           abs(oldFrame.origin.y - targetFrame.origin.y) < 1,
+           abs(oldFrame.width - targetFrame.width) < 1,
+           abs(oldFrame.height - targetFrame.height) < 1 {
             return
         }
 
-        // Keep top edge anchored so expanding cards grows downward cleanly
-        let topY = oldFrame.maxY
-        var newX = oldFrame.origin.x
-        if let screen = hudPanel.screen ?? NSScreen.main {
-            let vis = screen.visibleFrame
-            // If closer to right half of screen, keep right edge anchored
-            if oldFrame.midX > vis.midX {
-                newX = oldFrame.maxX - fitting.width
-            }
-            newX = min(max(newX, vis.minX + 8), vis.maxX - fitting.width - 8)
-        }
-        var newY = topY - fitting.height
-        if let screen = hudPanel.screen ?? NSScreen.main {
-            newY = max(screen.visibleFrame.minY + 8, newY)
-        }
-
-        let newFrame = NSRect(x: newX, y: newY, width: fitting.width, height: fitting.height)
-        hudPanel.setFrame(newFrame, display: true, animate: false)
+        isProgrammaticFrameChange = true
+        hudPanel.setFrame(targetFrame, display: true, animate: false)
+        hudPanel.invalidateShadow()
+        isProgrammaticFrameChange = false
     }
 
     private func applyHUDWindowFlags() {
@@ -327,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.ignoresMouseEvents = viewModel.isGhostClickThrough
 
         if viewModel.isHUDVisible {
-            resizeHUDPreservingTopRightAnchor()
+            syncHUDSizeAndKeepOnScreen()
             hudPanel.orderFrontRegardless()
         } else {
             hudPanel.orderOut(nil)
@@ -369,13 +405,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.onMenuBarTitleChanged = { [weak self] in
             DispatchQueue.main.async {
                 self?.updateStatusBarAppearance()
-                self?.resizeHUDPreservingTopRightAnchor()
+                self?.syncHUDSizeAndKeepOnScreen()
             }
         }
 
         viewModel.onSnapToCorner = { [weak self] corner in
             DispatchQueue.main.async {
-                self?.resizeHUDPreservingTopRightAnchor()
                 self?.snapHUD(to: corner)
                 self?.applyHUDWindowFlags()
             }
@@ -390,8 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.$calibratingProvider
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-                    self?.resizeHUDPreservingTopRightAnchor()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    self?.syncHUDSizeAndKeepOnScreen()
                 }
             }
             .store(in: &cancellables)
@@ -399,8 +434,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.$displayMode
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-                    self?.resizeHUDPreservingTopRightAnchor()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    self?.syncHUDSizeAndKeepOnScreen()
+                }
+            }
+            .store(in: &cancellables)
+
+        viewModel.$snapshots
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    self?.syncHUDSizeAndKeepOnScreen()
                 }
             }
             .store(in: &cancellables)
@@ -440,6 +484,10 @@ struct AILimitsHubEntry {
             runDiagnosticDump()
             return
         }
+        if CommandLine.arguments.contains("--reset-position") {
+            runResetPosition()
+            return
+        }
         if CommandLine.arguments.contains("--unlock") || CommandLine.arguments.contains("--show") {
             runForceUnlockGhostMode()
             return
@@ -451,6 +499,17 @@ struct AILimitsHubEntry {
         retainedDelegate = delegate
         app.delegate = delegate
         app.run()
+    }
+
+    private static func runResetPosition() {
+        UserDefaults.standard.removeObject(forKey: "AILimitsHub.hasSavedOrigin")
+        runForceUnlockGhostMode()
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("com.local.ailimitshub.resetHUD"),
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
     }
 
     private static func runForceUnlockGhostMode() {
@@ -478,7 +537,6 @@ struct AILimitsHubEntry {
         let now = Date()
         let iso = ISO8601DateFormatter()
 
-        // Load saved user config if present
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let configURL = appSupport.appendingPathComponent("AILimitsHub/config.json")
         let savedState: PersistedAppState? = {

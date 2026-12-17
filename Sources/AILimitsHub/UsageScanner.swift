@@ -6,6 +6,7 @@ final class UsageScanner: @unchecked Sendable {
         let modDate: Date
         let size: UInt64
         let events: [UsageEvent]
+        let serverQuota: ServerReportedQuota?
     }
 
     private var fileCache: [String: CachedFile] = [:]
@@ -49,6 +50,19 @@ final class UsageScanner: @unchecked Sendable {
         let isDetected: Bool
         let sourceSummary: String
         let events: [UsageEvent]
+        let serverQuota: ServerReportedQuota?
+
+        init(
+            isDetected: Bool,
+            sourceSummary: String,
+            events: [UsageEvent],
+            serverQuota: ServerReportedQuota? = nil
+        ) {
+            self.isDetected = isDetected
+            self.sourceSummary = sourceSummary
+            self.events = events
+            self.serverQuota = serverQuota
+        }
     }
 
     func scan(provider: AIProviderID, now: Date = Date()) -> RawScanResult {
@@ -296,9 +310,9 @@ final class UsageScanner: @unchecked Sendable {
 
     private static func claudeStepWeight(_ raw: String) -> Double {
         let lower = raw.lowercased()
-        if lower.contains("opus") { return 0.65 }
-        if lower.contains("haiku") { return 0.10 }
-        return 0.22
+        if lower.contains("opus") { return 0.16 }
+        if lower.contains("haiku") { return 0.03 }
+        return 0.08
     }
 
     // MARK: - 3. Cursor (~/Library/Application Support/Cursor & ~/.cursor)
@@ -410,7 +424,7 @@ final class UsageScanner: @unchecked Sendable {
         return events
     }
 
-    // MARK: - 4. OpenAI Codex CLI (~/.codex/sessions/**/*.jsonl)
+    // MARK: - 4. OpenAI Codex CLI & App (~/.codex/sessions/**/*.jsonl)
 
     private func scanCodex(now: Date) -> RawScanResult {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -421,6 +435,7 @@ final class UsageScanner: @unchecked Sendable {
 
         let cutoff = now.addingTimeInterval(-32 * 86400)
         var allEvents: [UsageEvent] = []
+        var latestQuota: ServerReportedQuota? = nil
         var files = 0
 
         if let enumerator = FileManager.default.enumerator(
@@ -429,62 +444,123 @@ final class UsageScanner: @unchecked Sendable {
             options: [.skipsHiddenFiles]
         ) {
             for case let fileURL as URL in enumerator where fileURL.pathExtension == "jsonl" {
-                let events = readCachedOrParse(url: fileURL, cutoff: cutoff) { content in
+                let (events, quota) = readCachedOrParseWithQuota(url: fileURL, cutoff: cutoff) { content in
                     self.parseCodexTranscript(content)
                 }
-                if !events.isEmpty {
+                if !events.isEmpty || quota != nil {
                     files += 1
                     allEvents.append(contentsOf: events)
+                    if let q = quota {
+                        if let existing = latestQuota {
+                            if q.timestamp > existing.timestamp {
+                                latestQuota = q
+                            }
+                        } else {
+                            latestQuota = q
+                        }
+                    }
                 }
             }
         }
 
-        let summary = files > 0
-            ? "\(files) sesión(es) Codex CLI + ChatGPT Web"
-            : "Codex CLI detectado + ChatGPT Web"
-        return RawScanResult(isDetected: true, sourceSummary: summary, events: allEvents)
+        let summary: String
+        if latestQuota != nil {
+            summary = "Cuota oficial OpenAI en vivo (\(files) sesiones)"
+        } else if files > 0 {
+            summary = "\(files) sesión(es) Codex + ChatGPT"
+        } else {
+            summary = "Codex detectado + ChatGPT Web"
+        }
+        return RawScanResult(
+            isDetected: true,
+            sourceSummary: summary,
+            events: allEvents,
+            serverQuota: latestQuota
+        )
     }
 
-    private func parseCodexTranscript(_ content: String) -> [UsageEvent] {
+    private func parseCodexTranscript(_ content: String) -> ([UsageEvent], ServerReportedQuota?) {
         var events: [UsageEvent] = []
+        var latestQuota: ServerReportedQuota? = nil
+        var detectedModel = "Codex / GPT"
+
         content.enumerateLines { line, _ in
             guard !line.isEmpty,
                   let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let date = self.parseDate(obj["timestamp"] ?? obj["created_at"]) else { return }
 
-            let role = (obj["role"] as? String) ?? ((obj["payload"] as? [String: Any])?["role"] as? String) ?? ""
-            let type = (obj["type"] as? String) ?? ""
+            let topType = (obj["type"] as? String) ?? ""
+            let payload = (obj["payload"] as? [String: Any]) ?? [:]
+            let payloadType = (payload["type"] as? String) ?? ""
+            let role = (obj["role"] as? String) ?? (payload["role"] as? String) ?? ""
 
-            if role == "user" || type == "user_message" {
-                events.append(UsageEvent(
-                    timestamp: date,
-                    isUserPrompt: true,
-                    model: "Codex / GPT",
-                    inputTokens: 0,
-                    outputTokens: 0,
-                    cacheTokens: 0,
-                    weight: 1.0
-                ))
-            } else if type == "token_count",
-                      let payload = obj["payload"] as? [String: Any],
-                      let info = payload["info"] as? [String: Any],
-                      let last = info["last_token_usage"] as? [String: Any] {
-                let inTok = (last["input_tokens"] as? Int) ?? 0
-                let outTok = (last["output_tokens"] as? Int) ?? 0
-                let cacheTok = (last["cached_input_tokens"] as? Int) ?? 0
-                events.append(UsageEvent(
-                    timestamp: date,
-                    isUserPrompt: false,
-                    model: "Codex CLI",
-                    inputTokens: inTok,
-                    outputTokens: outTok,
-                    cacheTokens: cacheTok,
-                    weight: 0.15
-                ))
+            // Detect model from developer prompt or session metadata if present
+            if let modelStr = (payload["model"] as? String) ?? (obj["model"] as? String), !modelStr.isEmpty {
+                detectedModel = modelStr
+            } else if role == "developer",
+                      let arr = payload["content"] as? [[String: Any]],
+                      let txt = arr.first?["text"] as? String {
+                if txt.contains("GPT-6") { detectedModel = "GPT-6 Codex" }
+                else if txt.contains("GPT-5") { detectedModel = "GPT-5 Codex" }
+            }
+
+            if payloadType == "user_message" || (topType == "response_item" && role == "user") {
+                // Only count response_item(role:user) so each user prompt is counted once
+                if topType == "response_item" && role == "user" {
+                    events.append(UsageEvent(
+                        timestamp: date,
+                        isUserPrompt: true,
+                        model: detectedModel,
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        cacheTokens: 0,
+                        weight: 1.0
+                    ))
+                }
+            } else if payloadType == "token_count" || topType == "token_count" {
+                if let info = payload["info"] as? [String: Any],
+                   let last = info["last_token_usage"] as? [String: Any] {
+                    let inTok = (last["input_tokens"] as? Int) ?? 0
+                    let cacheTok = (last["cached_input_tokens"] as? Int) ?? 0
+                    let outTok = (last["output_tokens"] as? Int) ?? 0
+                    let nonCachedIn = max(0, inTok - cacheTok)
+                    events.append(UsageEvent(
+                        timestamp: date,
+                        isUserPrompt: false,
+                        model: detectedModel,
+                        inputTokens: nonCachedIn,
+                        outputTokens: outTok,
+                        cacheTokens: cacheTok,
+                        weight: 0.08
+                    ))
+                }
+
+                if let rl = payload["rate_limits"] as? [String: Any],
+                   let primary = rl["primary"] as? [String: Any],
+                   let primaryPct = (primary["used_percent"] as? Double) ?? (primary["used_percent"] as? Int).map(Double.init) {
+                    let winMins = (primary["window_minutes"] as? Int) ?? 300
+                    let primaryReset = self.parseDate(primary["resets_at"])
+                    let secondary = rl["secondary"] as? [String: Any]
+                    let secPct = (secondary?["used_percent"] as? Double) ?? (secondary?["used_percent"] as? Int).map(Double.init)
+                    let secMins = secondary?["window_minutes"] as? Int
+                    let secReset = self.parseDate(secondary?["resets_at"])
+                    let planType = rl["plan_type"] as? String
+
+                    latestQuota = ServerReportedQuota(
+                        timestamp: date,
+                        planType: planType,
+                        primaryUsedPercent: primaryPct,
+                        primaryWindowMinutes: winMins,
+                        primaryResetsAt: primaryReset,
+                        secondaryUsedPercent: secPct,
+                        secondaryWindowMinutes: secMins,
+                        secondaryResetsAt: secReset
+                    )
+                }
             }
         }
-        return events
+        return (events, latestQuota)
     }
 
     // MARK: - 5. Google Gemini CLI (~/.gemini/tmp/**/chats/session-*.json)
@@ -569,10 +645,20 @@ final class UsageScanner: @unchecked Sendable {
         cutoff: Date,
         parser: (String) -> [UsageEvent]
     ) -> [UsageEvent] {
+        return readCachedOrParseWithQuota(url: url, cutoff: cutoff) { content in
+            (parser(content), nil)
+        }.0
+    }
+
+    private func readCachedOrParseWithQuota(
+        url: URL,
+        cutoff: Date,
+        parser: (String) -> ([UsageEvent], ServerReportedQuota?)
+    ) -> ([UsageEvent], ServerReportedQuota?) {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let modDate = attrs[.modificationDate] as? Date,
               modDate >= cutoff else {
-            return []
+            return ([], nil)
         }
         let size = (attrs[.size] as? UInt64) ?? 0
         let key = url.path
@@ -580,11 +666,11 @@ final class UsageScanner: @unchecked Sendable {
         lock.lock()
         if let cached = fileCache[key], cached.modDate == modDate && cached.size == size {
             lock.unlock()
-            return cached.events
+            return (cached.events, cached.serverQuota)
         }
         lock.unlock()
 
-        let maxBytesToRead: UInt64 = 4_000_000 // Read last 4MB for huge JSONL transcripts to prevent stalls
+        let maxBytesToRead: UInt64 = 4_000_000
         let content: String
         if size > maxBytesToRead, url.pathExtension == "jsonl",
            let fh = try? FileHandle(forReadingFrom: url) {
@@ -598,15 +684,15 @@ final class UsageScanner: @unchecked Sendable {
             content = rawTail
         } else {
             guard let full = try? String(contentsOf: url, encoding: .utf8) else {
-                return []
+                return ([], nil)
             }
             content = full
         }
-        let parsed = parser(content)
+        let (parsedEvents, parsedQuota) = parser(content)
 
         lock.lock()
-        fileCache[key] = CachedFile(modDate: modDate, size: size, events: parsed)
+        fileCache[key] = CachedFile(modDate: modDate, size: size, events: parsedEvents, serverQuota: parsedQuota)
         lock.unlock()
-        return parsed
+        return (parsedEvents, parsedQuota)
     }
 }

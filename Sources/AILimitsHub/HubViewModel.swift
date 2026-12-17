@@ -83,7 +83,13 @@ final class HubViewModel: ObservableObject {
     }
 
     var enabledSnapshots: [ProviderSnapshot] {
-        snapshots.filter { providerConfigs[$0.provider]?.isEnabled ?? true }
+        let active = snapshots.filter { providerConfigs[$0.provider]?.isEnabled ?? true }
+        return active.sorted { a, b in
+            let aActive = a.isLocalSourceDetected || a.primaryPercent > 0 || a.secondaryPercent > 0
+            let bActive = b.isLocalSourceDetected || b.primaryPercent > 0 || b.secondaryPercent > 0
+            if aActive != bActive { return aActive && !bActive }
+            return false
+        }
     }
 
     var highestAlertSnapshot: ProviderSnapshot? {
@@ -322,11 +328,19 @@ final class HubViewModel: ObservableObject {
             now: now
         )
 
-        let effectiveReset: Date?
-        let effectiveStart: Date
+        var effectiveReset: Date?
+        var effectiveStart: Date
         if let syncedReset = config.syncedResetAt, syncedReset > now {
             effectiveReset = syncedReset
             effectiveStart = syncedReset.addingTimeInterval(-plan.primaryWindowHours * 3600.0)
+        } else if let sq = raw.serverQuota, let srvReset = sq.primaryResetsAt {
+            if srvReset > now {
+                effectiveReset = srvReset
+                effectiveStart = srvReset.addingTimeInterval(-Double(sq.primaryWindowMinutes) * 60.0)
+            } else {
+                effectiveReset = nil
+                effectiveStart = srvReset
+            }
         } else {
             effectiveReset = autoPrimaryReset
             effectiveStart = primaryStart
@@ -354,11 +368,25 @@ final class HubViewModel: ObservableObject {
         var tokenPct = 0.0
         if plan.defaultTokenBudget > 0 {
             let effectiveTokens = Double(primaryTokensIn)
-                + Double(primaryTokensOut) * 3.0
-                + Double(primaryTokensCache) * 0.08
+                + Double(primaryTokensOut) * 2.5
+                + Double(primaryTokensCache) * 0.015
             tokenPct = (effectiveTokens / Double(plan.defaultTokenBudget)) * 100.0
         }
-        let autoPercent = max(promptPct, tokenPct)
+        var autoPercent = max(promptPct, tokenPct)
+
+        // If official server-reported quota exists (e.g. Codex rate_limits), prefer exact server %
+        if let sq = raw.serverQuota {
+            if let srvReset = sq.primaryResetsAt {
+                if srvReset > now {
+                    let extraManualAfter = config.manualPromptTimestamps.filter { $0 > sq.timestamp }.count
+                    autoPercent = sq.primaryUsedPercent + (Double(extraManualAfter) / Double(primaryLimit)) * 100.0
+                } else {
+                    autoPercent = promptPct
+                }
+            } else {
+                autoPercent = sq.primaryUsedPercent
+            }
+        }
 
         // Apply active calibration if still inside current window
         var finalPrimaryPercent = autoPercent
@@ -392,7 +420,19 @@ final class HubViewModel: ObservableObject {
         let secondaryPrompts = secondaryEvents.filter(\.isUserPrompt).count
         let secondaryWeighted = secondaryEvents.reduce(0.0) { $0 + ($1.isUserPrompt ? 1.0 : $1.weight) }
         let secondaryLimit = max(1, config.customSecondaryLimit ?? plan.defaultSecondaryLimit)
-        let secondaryPercent = (secondaryWeighted / Double(secondaryLimit)) * 100.0
+        var secondaryPercent = (secondaryWeighted / Double(secondaryLimit)) * 100.0
+        var finalSecondaryReset = secondaryReset
+
+        if let sq = raw.serverQuota, let srvSecPct = sq.secondaryUsedPercent {
+            if let srvSecReset = sq.secondaryResetsAt {
+                if srvSecReset > now {
+                    secondaryPercent = srvSecPct
+                    finalSecondaryReset = srvSecReset
+                }
+            } else {
+                secondaryPercent = srvSecPct
+            }
+        }
 
         // Top models in the last 7 days
         let recentCutoff = now.addingTimeInterval(-7 * 86400)
@@ -437,7 +477,7 @@ final class HubViewModel: ObservableObject {
             secondaryUsedPrompts: secondaryPrompts,
             secondaryLimitPrompts: secondaryLimit,
             secondaryPercent: secondaryPercent,
-            secondaryResetDate: secondaryReset,
+            secondaryResetDate: finalSecondaryReset,
             topModels: topModels,
             lastActivityDate: allEvents.last?.timestamp,
             isCalibrated: isCalibrated,

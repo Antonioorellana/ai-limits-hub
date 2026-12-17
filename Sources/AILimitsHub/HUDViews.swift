@@ -1,6 +1,38 @@
 import SwiftUI
 import AppKit
 
+// MARK: - Native AppKit Drag Handle (100% reliable window dragging)
+
+final class WindowDragNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        NSCursor.closedHand.push()
+        window?.performDrag(with: event)
+        NSCursor.pop()
+    }
+}
+
+struct WindowDragRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowDragNSView {
+        let v = WindowDragNSView()
+        v.wantsLayer = false
+        return v
+    }
+
+    func updateNSView(_ nsView: WindowDragNSView, context: Context) {}
+}
+
+// MARK: - Native Frosted Dark HUD Glass
+
 struct VisualEffectGlass: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
@@ -9,7 +41,7 @@ struct VisualEffectGlass: NSViewRepresentable {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
-        view.state = .active // Keep rich dark vibrancy even when IDE/Browser has focus
+        view.state = .active
         view.isEmphasized = true
         return view
     }
@@ -21,13 +53,41 @@ struct VisualEffectGlass: NSViewRepresentable {
     }
 }
 
+// MARK: - Deterministic Quota Bar (No GeometryReader -> Zero height clipping!)
+
+struct DeterministicQuotaBar: View {
+    let ratio: Double
+    let trackWidth: CGFloat
+    let height: CGFloat
+    let gradient: LinearGradient
+    let glowColor: Color
+
+    var body: some View {
+        let clamped = min(max(ratio, 0.0), 1.0)
+        let fillW = clamped > 0 ? max(height, trackWidth * clamped) : 0
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Color.white.opacity(0.10))
+                .frame(width: trackWidth, height: height)
+
+            if fillW > 0 {
+                Capsule()
+                    .fill(gradient)
+                    .frame(width: fillW, height: height)
+                    .shadow(color: glowColor.opacity(0.50), radius: 3, x: 0, y: 0)
+            }
+        }
+        .frame(width: trackWidth, height: height, alignment: .leading)
+    }
+}
+
 struct CircularQuotaRing: View {
     let percent: Double
     let accent: Color
     let secondaryAccent: Color
     let health: UsageHealthLevel
     var size: CGFloat = 24
-    var lineWidth: CGFloat = 3.2
+    var lineWidth: CGFloat = 3.0
 
     var body: some View {
         let progress = min(max(percent / 100.0, 0.0), 1.0)
@@ -47,7 +107,6 @@ struct CircularQuotaRing: View {
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .animation(.spring(response: 0.45, dampingFraction: 0.8), value: progress)
         }
         .frame(width: size, height: size)
     }
@@ -64,6 +123,8 @@ struct CircularQuotaRing: View {
     }
 }
 
+// MARK: - Root HUD Switcher
+
 struct FloatingHUDRootView: View {
     @ObservedObject var vm: HubViewModel
 
@@ -78,23 +139,36 @@ struct FloatingHUDRootView: View {
                 CardsHUDView(vm: vm, detailed: true)
             }
         }
+        .fixedSize(horizontal: true, vertical: true)
         .environment(\.colorScheme, .dark)
         .opacity(vm.hudOpacity)
     }
 }
 
-// MARK: - 1. Ultra-Compact Pill Strip Mode
+// MARK: - 1. Pill Strip Mode
 
 struct PillHUDView: View {
     @ObservedObject var vm: HubViewModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            // Live indicator dot
-            Circle()
-                .fill((vm.highestAlertSnapshot?.healthLevel ?? .calm).color)
-                .frame(width: 7, height: 7)
-                .shadow(color: (vm.highestAlertSnapshot?.healthLevel ?? .calm).color.opacity(0.8), radius: 4)
+        HStack(spacing: 8) {
+            // Dedicated Drag Grip on Left
+            ZStack {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.50))
+                    Circle()
+                        .fill((vm.highestAlertSnapshot?.healthLevel ?? .calm).color)
+                        .frame(width: 7, height: 7)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+
+                WindowDragRegion()
+            }
+            .frame(width: 30, height: 24)
+            .help("Arrastra aquí para mover el HUD")
 
             if vm.enabledSnapshots.isEmpty {
                 Text("Sin IAs activas")
@@ -102,14 +176,14 @@ struct PillHUDView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(vm.enabledSnapshots) { snap in
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         CircularQuotaRing(
                             percent: snap.primaryPercent,
                             accent: snap.provider.accentColor,
                             secondaryAccent: snap.provider.secondaryAccentColor,
                             health: snap.healthLevel,
                             size: 18,
-                            lineWidth: 2.5
+                            lineWidth: 2.4
                         )
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 3) {
@@ -123,7 +197,7 @@ struct PillHUDView: View {
                             if snap.primaryResetDate != nil {
                                 Text(HubViewModel.formatCompactCountdown(to: snap.primaryResetDate, from: vm.now))
                                     .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.50))
+                                    .foregroundStyle(.white.opacity(0.52))
                             }
                         }
                     }
@@ -131,7 +205,7 @@ struct PillHUDView: View {
                     .padding(.vertical, 3)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
+                            .fill(Color.white.opacity(0.06))
                     )
                 }
             }
@@ -152,27 +226,26 @@ struct PillHUDView: View {
                     .background(Capsule().fill(Color.yellow))
                 }
                 .buttonStyle(.plain)
-                .help("Pulsa doble Option (⌥) o mantén ⌥ + clic aquí para desactivar Modo Fantasma")
             } else {
                 Button {
                     vm.displayMode = .compact
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.78))
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .background(Circle().fill(Color.white.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
-                .help("Expandir a modo tarjetas")
+                .help("Expandir HUD completo")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(
             ZStack {
                 VisualEffectGlass(material: .hudWindow, blendingMode: .behindWindow)
-                Color.black.opacity(0.38)
+                Color.black.opacity(0.42)
             }
         )
         .clipShape(Capsule(style: .continuous))
@@ -180,7 +253,7 @@ struct PillHUDView: View {
             Capsule(style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
+                        colors: [.white.opacity(0.25), .white.opacity(0.07)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -190,15 +263,31 @@ struct PillHUDView: View {
     }
 }
 
-// MARK: - 2. Compact & Detailed Cards HUD Mode
+// MARK: - 2. Full Cards HUD Mode (Compact & Detailed)
 
 struct CardsHUDView: View {
     @ObservedObject var vm: HubViewModel
     let detailed: Bool
 
+    private var hudWidth: CGFloat {
+        detailed ? 404 : 368
+    }
+
+    private var cardBarWidth: CGFloat {
+        // hudWidth - outer padding (24) - card padding (20)
+        hudWidth - 44
+    }
+
     var body: some View {
-        VStack(spacing: 10) {
-            headerBar
+        let activeCards = vm.enabledSnapshots.filter {
+            detailed || $0.isLocalSourceDetected || $0.primaryPercent > 0 || $0.secondaryPercent > 0 || vm.calibratingProvider == $0.provider
+        }
+        let idleCards = vm.enabledSnapshots.filter { snap in
+            !activeCards.contains(where: { $0.id == snap.id })
+        }
+
+        VStack(alignment: .leading, spacing: 9) {
+            headerDragAndControlsBar
 
             if vm.isGhostClickThrough {
                 Button {
@@ -229,47 +318,55 @@ struct CardsHUDView: View {
 
             if vm.enabledSnapshots.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.white.opacity(0.5))
-                    Text("Ningún proveedor activo en el HUD")
+                    Text("Ningún servicio activo en el HUD")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
-                    Button("Activar servicios") {
+                    Button("Configurar servicios") {
                         vm.onOpenSettingsWindow?()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
-                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
             } else {
+                // Full Rich Telemetry Cards for Active / Locally-Detected AIs
                 VStack(spacing: 8) {
-                    ForEach(vm.enabledSnapshots) { snap in
+                    ForEach(activeCards) { snap in
                         ProviderHUDCard(
                             snap: snap,
                             now: vm.now,
                             detailed: detailed,
+                            barWidth: cardBarWidth,
                             isCalibrating: vm.calibratingProvider == snap.provider,
                             onIncrement: { vm.incrementManualPrompt(for: snap.provider) },
                             onDecrement: { vm.decrementManualPrompt(for: snap.provider) },
                             onToggleCalibrate: {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    vm.calibratingProvider = (vm.calibratingProvider == snap.provider) ? nil : snap.provider
-                                }
+                                vm.calibratingProvider = (vm.calibratingProvider == snap.provider) ? nil : snap.provider
                             },
                             onSaveCalibration: { pct, mins in
                                 vm.calibrate(provider: snap.provider, percent: pct, resetInMinutes: mins)
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    vm.calibratingProvider = nil
-                                }
+                                vm.calibratingProvider = nil
                             },
                             onClearCalibration: {
                                 vm.clearCalibration(for: snap.provider)
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    vm.calibratingProvider = nil
-                                }
+                                vm.calibratingProvider = nil
                             }
                         )
+                    }
+                }
+
+                // Slim Compact Rows for Idle 0% Web-Only Services
+                if !idleCards.isEmpty {
+                    VStack(spacing: 5) {
+                        ForEach(idleCards) { snap in
+                            IdleProviderRow(
+                                snap: snap,
+                                now: vm.now,
+                                onIncrement: { vm.incrementManualPrompt(for: snap.provider) },
+                                onCalibrate: { vm.calibratingProvider = snap.provider }
+                            )
+                        }
                     }
                 }
             }
@@ -277,26 +374,26 @@ struct CardsHUDView: View {
             footerBar
         }
         .padding(12)
-        .frame(width: detailed ? 386 : 336)
+        .frame(width: hudWidth)
         .background(
             ZStack {
                 VisualEffectGlass(material: .hudWindow, blendingMode: .behindWindow)
                 LinearGradient(
                     colors: [
-                        Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.68),
-                        Color(red: 0.04, green: 0.05, blue: 0.08).opacity(0.82)
+                        Color(red: 0.07, green: 0.08, blue: 0.13).opacity(0.76),
+                        Color(red: 0.04, green: 0.05, blue: 0.09).opacity(0.88)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [.white.opacity(0.22), .white.opacity(0.05)],
+                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -305,24 +402,41 @@ struct CardsHUDView: View {
         )
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .fill((vm.highestAlertSnapshot?.healthLevel ?? .calm).color.opacity(0.22))
-                        .frame(width: 18, height: 18)
+    private var headerDragAndControlsBar: some View {
+        HStack(spacing: 6) {
+            // Left half: Explicit Native Drag Handle Bar!
+            ZStack(alignment: .leading) {
+                HStack(spacing: 6) {
+                    Image(systemName: "circle.grid.2x2.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.45))
+
                     Circle()
                         .fill((vm.highestAlertSnapshot?.healthLevel ?? .calm).color)
                         .frame(width: 7, height: 7)
-                }
-                Text("AI LIMITS HUD")
-                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                    .tracking(0.8)
-                    .foregroundStyle(.white.opacity(0.92))
-            }
 
-            Spacer()
+                    Text("AI LIMITS HUD")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundStyle(.white.opacity(0.95))
+
+                    Text("· mover")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.38))
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+
+                WindowDragRegion()
+            }
+            .frame(height: 24)
+            .help("Haz clic y arrastra aquí para mover el HUD a cualquier parte de la pantalla")
 
             // Mode switcher buttons
             HStack(spacing: 2) {
@@ -332,11 +446,11 @@ struct CardsHUDView: View {
                     } label: {
                         Image(systemName: mode.icon)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(vm.displayMode == mode ? .white : .white.opacity(0.45))
+                            .foregroundStyle(vm.displayMode == mode ? .white : .white.opacity(0.48))
                             .frame(width: 22, height: 20)
                             .background(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(vm.displayMode == mode ? Color.white.opacity(0.16) : Color.clear)
+                                    .fill(vm.displayMode == mode ? Color.white.opacity(0.18) : Color.clear)
                             )
                     }
                     .buttonStyle(.plain)
@@ -346,7 +460,7 @@ struct CardsHUDView: View {
             .padding(2)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
+                    .fill(Color.white.opacity(0.07))
             )
 
             // Ghost click-through button
@@ -355,12 +469,12 @@ struct CardsHUDView: View {
             } label: {
                 Image(systemName: vm.isGhostClickThrough ? "lock.fill" : "hand.tap")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(vm.isGhostClickThrough ? .yellow : .white.opacity(0.65))
+                    .foregroundStyle(vm.isGhostClickThrough ? .yellow : .white.opacity(0.70))
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
+                    .background(Circle().fill(Color.white.opacity(0.08)))
             }
             .buttonStyle(.plain)
-            .help("Modo Fantasma: los clics atraviesan el HUD (se desbloquea desde el icono en barra de menú)")
+            .help("Modo Fantasma (salir con doble ⌥ Option)")
 
             // Settings button
             Button {
@@ -368,39 +482,44 @@ struct CardsHUDView: View {
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.72))
                     .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .help("Configurar planes y límites")
+
+            // Collapse to Pill / Hide button
+            Button {
+                vm.displayMode = .pill
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 20, height: 20)
                     .background(Circle().fill(Color.white.opacity(0.07)))
             }
             .buttonStyle(.plain)
-            .help("Configurar planes, límites y apariencia")
-
-            // Hide HUD button
-            Button {
-                vm.isHUDVisible = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.white.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-            .help("Ocultar HUD flotante (sigue activo en la barra de menú)")
+            .help("Minimizar a modo Píldora")
         }
     }
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            Image(systemName: vm.isScanning ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
-                .font(.system(size: 9.5))
-                .foregroundStyle(vm.isScanning ? .cyan : .green.opacity(0.75))
+            ZStack(alignment: .leading) {
+                HStack(spacing: 5) {
+                    Image(systemName: vm.isScanning ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(vm.isScanning ? .cyan : .green.opacity(0.80))
 
-            Text(vm.isScanning ? "Actualizando logs..." : "Lectura en vivo · \(Self.timeFormatter.string(from: vm.lastScanDate))")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.45))
-
-            Spacer()
+                    Text(vm.isScanning ? "Escaneando logs..." : "Actualizado \(Self.timeFormatter.string(from: vm.lastScanDate))")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.48))
+                    Spacer(minLength: 4)
+                }
+                WindowDragRegion()
+            }
+            .frame(height: 18)
 
             Button {
                 vm.refreshNow()
@@ -411,16 +530,13 @@ struct CardsHUDView: View {
                     Text("Refrescar")
                         .font(.system(size: 9.5, weight: .semibold))
                 }
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.horizontal, 7)
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(
-                    Capsule().fill(Color.white.opacity(0.07))
-                )
+                .background(Capsule().fill(Color.white.opacity(0.08)))
             }
             .buttonStyle(.plain)
         }
-        .padding(.top, 2)
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -430,12 +546,13 @@ struct CardsHUDView: View {
     }()
 }
 
-// MARK: - Individual AI Provider HUD Card
+// MARK: - Rich Active AI Provider Card
 
 struct ProviderHUDCard: View {
     let snap: ProviderSnapshot
     let now: Date
     let detailed: Bool
+    let barWidth: CGFloat
     let isCalibrating: Bool
     let onIncrement: () -> Void
     let onDecrement: () -> Void
@@ -446,217 +563,225 @@ struct ProviderHUDCard: View {
     @State private var draftPercent: Double = 50
     @State private var draftResetMinutes: Int = 0
 
+    private static let resetHourFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
     var body: some View {
+        let usedPctInt = Int(round(snap.primaryPercent))
+        let remainingPctInt = max(0, 100 - usedPctInt)
+        let hasTokens = (snap.primaryTokensIn + snap.primaryTokensOut + snap.primaryTokensCache) > 0
+
         VStack(alignment: .leading, spacing: 7) {
-            // Top Row: Icon + Name + Plan Badge + Percentage + Countdown
-            HStack(spacing: 8) {
+            // Row 1: Icon + Provider Name + Plan + Live Badge + Big % + Remaining
+            HStack(alignment: .top, spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    snap.provider.accentColor.opacity(0.32),
-                                    snap.provider.secondaryAccentColor.opacity(0.14)
+                                    snap.provider.accentColor.opacity(0.35),
+                                    snap.provider.secondaryAccentColor.opacity(0.15)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 28, height: 28)
+                        .frame(width: 30, height: 30)
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(snap.provider.accentColor.opacity(0.45), lineWidth: 0.8)
+                                .strokeBorder(snap.provider.accentColor.opacity(0.50), lineWidth: 0.9)
                         )
 
                     Image(systemName: snap.provider.symbolName)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(snap.provider.secondaryAccentColor)
                 }
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(snap.provider.displayName)
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.95))
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.96))
 
                         Text(snap.plan.name)
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .padding(.horizontal, 5)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(
-                                Capsule().fill(Color.white.opacity(0.09))
-                            )
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
 
-                        if snap.isLocalSourceDetected {
-                            Circle()
-                                .fill(Color.green.opacity(0.85))
-                                .frame(width: 5, height: 5)
-                                .help(snap.localSourceCountText)
-                        }
+                        Text(snap.isLocalSourceDetected ? "EN VIVO" : "MANUAL")
+                            .font(.system(size: 8, weight: .heavy, design: .rounded))
+                            .foregroundStyle(snap.isLocalSourceDetected ? Color(red: 0.25, green: 0.95, blue: 0.65) : .white.opacity(0.50))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(snap.isLocalSourceDetected ? Color.green.opacity(0.18) : Color.white.opacity(0.07))
+                            )
                     }
 
-                    HStack(spacing: 5) {
+                    // Window & Live Reset Countdown + Clock Hour
+                    HStack(spacing: 4) {
                         Text(snap.plan.primaryLabel)
                             .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.52))
+                            .foregroundStyle(.white.opacity(0.58))
 
                         Text("·")
                             .foregroundStyle(.white.opacity(0.35))
 
-                        HStack(spacing: 3) {
-                            Image(systemName: "timer")
-                                .font(.system(size: 8.5))
-                            Text(HubViewModel.formatCountdown(to: snap.primaryResetDate, from: now))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        Image(systemName: "timer")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(.white.opacity(0.72))
+
+                        Text(HubViewModel.formatCountdown(to: snap.primaryResetDate, from: now))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.88))
+
+                        if let resetDate = snap.primaryResetDate,
+                           resetDate.timeIntervalSince(now) < 86400 {
+                            Text("(\(Self.resetHourFormatter.string(from: resetDate)))")
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.46))
                         }
-                        .foregroundStyle(snap.primaryResetDate != nil ? .white.opacity(0.78) : .white.opacity(0.42))
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                // Right Column: Big % + Quick +1 / Sync controls
-                VStack(alignment: .trailing, spacing: 2) {
+                // Right Column: Used % + Remaining %
+                VStack(alignment: .trailing, spacing: 1) {
                     HStack(spacing: 3) {
                         if snap.isCalibrated {
                             Image(systemName: "scope")
                                 .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.cyan.opacity(0.85))
-                                .help("Porcentaje sincronizado manualmente con el panel oficial")
+                                .foregroundStyle(.cyan)
                         }
-                        Text("\(Int(round(snap.primaryPercent)))%")
-                            .font(.system(size: 15, weight: .heavy, design: .monospaced))
+                        Text("\(usedPctInt)%")
+                            .font(.system(size: 16, weight: .heavy, design: .monospaced))
                             .foregroundStyle(percentTextColor)
                     }
-
-                    HStack(spacing: 3) {
-                        Button(action: onDecrement) {
-                            Text("-1")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.55))
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1.5)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.06)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Restar 1 mensaje manual")
-
-                        Button(action: onIncrement) {
-                            Text("+1")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(snap.provider.accentColor.opacity(0.35)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Registrar +1 prompt enviado en la versión Web")
-
-                        Button {
-                            draftPercent = min(max(round(snap.primaryPercent), 0), 100)
-                            if let reset = snap.primaryResetDate {
-                                draftResetMinutes = max(0, Int(round(reset.timeIntervalSince(now) / 60.0)))
-                            } else {
-                                draftResetMinutes = 0
-                            }
-                            onToggleCalibrate()
-                        } label: {
-                            Image(systemName: "slider.horizontal.2.square")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(isCalibrating ? .cyan : .white.opacity(0.6))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1.5)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.07)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Sincronizar % exacto y tiempo de reinicio")
-                    }
+                    Text("Libre \(remainingPctInt)%")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.48))
                 }
             }
 
-            // Dual Quota Progress Bars
-            VStack(spacing: 4) {
-                GeometryReader { geo in
-                    let width = geo.size.width
-                    let fillRatio = min(max(snap.primaryPercent / 100.0, 0.0), 1.0)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.09))
-                            .frame(height: 6)
+            // Row 2: Deterministic Primary Progress Bar
+            DeterministicQuotaBar(
+                ratio: snap.primaryPercent / 100.0,
+                trackWidth: barWidth,
+                height: 6.5,
+                gradient: barGradient,
+                glowColor: barGlowColor
+            )
 
-                        Capsule()
-                            .fill(barGradient)
-                            .frame(width: max(fillRatio > 0 ? 5 : 0, width * fillRatio), height: 6)
-                            .shadow(color: barGlowColor.opacity(0.55), radius: 3, x: 0, y: 0)
-                            .animation(.spring(response: 0.45, dampingFraction: 0.82), value: fillRatio)
+            // Row 3: Secondary Weekly/Daily Bar + Prompts + Quick Action Buttons
+            HStack(spacing: 6) {
+                Text("\(snap.plan.secondaryLabel): \(Int(round(min(snap.secondaryPercent, 999))))%")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.58))
+
+                DeterministicQuotaBar(
+                    ratio: snap.secondaryPercent / 100.0,
+                    trackWidth: 64,
+                    height: 3.5,
+                    gradient: LinearGradient(
+                        colors: [snap.provider.accentColor.opacity(0.8), snap.provider.secondaryAccentColor],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    glowColor: .clear
+                )
+
+                Text("\(snap.primaryUsedPrompts)/\(snap.primaryLimitPrompts) msgs")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.56))
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 3) {
+                    Button(action: onDecrement) {
+                        Text("-1")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.07)))
                     }
-                }
-                .frame(height: 6)
+                    .buttonStyle(.plain)
 
-                // Secondary subtle bar (Weekly / Daily pace)
+                    Button(action: onIncrement) {
+                        Text("+1")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(snap.provider.accentColor.opacity(0.40)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        draftPercent = min(max(round(snap.primaryPercent), 0), 100)
+                        if let reset = snap.primaryResetDate {
+                            draftResetMinutes = max(0, Int(round(reset.timeIntervalSince(now) / 60.0)))
+                        } else {
+                            draftResetMinutes = 0
+                        }
+                        onToggleCalibrate()
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isCalibrating ? .cyan : .white.opacity(0.68))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Sincronizar % exacto")
+                }
+            }
+
+            // Row 4: Always show real Tokens & Models when detected!
+            if hasTokens || !snap.topModels.isEmpty || detailed {
                 HStack(spacing: 6) {
-                    Text("\(snap.plan.secondaryLabel): \(Int(round(min(snap.secondaryPercent, 999))))%")
-                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.46))
+                    if hasTokens {
+                        Text("In \(HubViewModel.formatTokens(snap.primaryTokensIn)) · Out \(HubViewModel.formatTokens(snap.primaryTokensOut))")
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.60))
 
-                    GeometryReader { geo in
-                        let w = geo.size.width
-                        let secRatio = min(max(snap.secondaryPercent / 100.0, 0.0), 1.0)
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.06))
-                                .frame(height: 3)
-                            Capsule()
-                                .fill(snap.provider.secondaryAccentColor.opacity(0.65))
-                                .frame(width: w * secRatio, height: 3)
+                        if snap.primaryTokensCache > 0 {
+                            Text("· Cache \(HubViewModel.formatTokens(snap.primaryTokensCache))")
+                                .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.45))
                         }
-                        .frame(maxHeight: .infinity, alignment: .center)
-                    }
-                    .frame(height: 8)
-
-                    Text("\(snap.primaryUsedPrompts)/\(snap.primaryLimitPrompts) msgs")
-                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.50))
-                }
-            }
-
-            // Detailed Telemetry Section
-            if detailed {
-                VStack(alignment: .leading, spacing: 4) {
-                    if snap.primaryTokensIn > 0 || snap.primaryTokensOut > 0 || snap.primaryTokensCache > 0 {
-                        HStack(spacing: 8) {
-                            Label("In \(HubViewModel.formatTokens(snap.primaryTokensIn))", systemImage: "arrow.down.circle")
-                            Label("Out \(HubViewModel.formatTokens(snap.primaryTokensOut))", systemImage: "arrow.up.circle")
-                            if snap.primaryTokensCache > 0 {
-                                Label("Cache \(HubViewModel.formatTokens(snap.primaryTokensCache))", systemImage: "bolt.horizontal.circle")
-                            }
-                        }
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.62))
-                    }
-
-                    HStack(spacing: 4) {
-                        if !snap.topModels.isEmpty {
-                            ForEach(snap.topModels, id: \.self) { m in
-                                Text(m)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(snap.provider.secondaryAccentColor)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        Capsule().fill(snap.provider.accentColor.opacity(0.16))
-                                    )
-                            }
-                        }
-                        Spacer(minLength: 2)
+                    } else if detailed {
                         Text(snap.localSourceCountText)
                             .font(.system(size: 8.5))
-                            .foregroundStyle(.white.opacity(0.40))
+                            .foregroundStyle(.white.opacity(0.45))
                             .lineLimit(1)
                     }
+
+                    Spacer(minLength: 2)
+
+                    ForEach(snap.topModels.prefix(2), id: \.self) { model in
+                        Text(model)
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(snap.provider.secondaryAccentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(snap.provider.accentColor.opacity(0.18)))
+                    }
                 }
-                .padding(.top, 1)
+            }
+
+            if detailed && hasTokens {
+                Text(snap.localSourceCountText)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.white.opacity(0.42))
+                    .lineLimit(1)
             }
 
             // Pace Warning Banner if burning too fast
@@ -667,25 +792,25 @@ struct ProviderHUDCard: View {
                     Text(warning)
                         .font(.system(size: 9.5, weight: .semibold))
                 }
-                .foregroundStyle(snap.healthLevel == .critical ? Color(red: 1.0, green: 0.55, blue: 0.55) : Color(red: 0.99, green: 0.80, blue: 0.35))
+                .foregroundStyle(snap.healthLevel == .critical ? Color(red: 1.0, green: 0.58, blue: 0.58) : Color(red: 0.99, green: 0.82, blue: 0.36))
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill((snap.healthLevel == .critical ? Color.red : Color.orange).opacity(0.14))
+                        .fill((snap.healthLevel == .critical ? Color.red : Color.orange).opacity(0.15))
                 )
             }
 
             // Inline Calibration Drawer
             if isCalibrating {
                 VStack(alignment: .leading, spacing: 6) {
-                    Divider().background(Color.white.opacity(0.12))
+                    Divider().background(Color.white.opacity(0.14))
 
                     HStack {
-                        Text("Sincronizar uso actual:")
+                        Text("Sincronizar con panel oficial:")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.white.opacity(0.88))
                         Spacer()
                         Text("\(Int(round(draftPercent)))%")
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -699,7 +824,7 @@ struct ProviderHUDCard: View {
                     HStack(spacing: 4) {
                         Text("Reinicia en:")
                             .font(.system(size: 9.5))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(.white.opacity(0.68))
 
                         ForEach([30, 60, 120, 180, 240, 300], id: \.self) { mins in
                             Button {
@@ -707,7 +832,7 @@ struct ProviderHUDCard: View {
                             } label: {
                                 Text(mins < 60 ? "\(mins)m" : "\(mins / 60)h")
                                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(draftResetMinutes == mins ? .black : .white.opacity(0.8))
+                                    .foregroundStyle(draftResetMinutes == mins ? .black : .white.opacity(0.82))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
                                     .background(
@@ -738,12 +863,12 @@ struct ProviderHUDCard: View {
                         Spacer()
 
                         if let url = snap.provider.usagePortalURL {
-                            Button("Ver panel oficial ↗") {
+                            Button("Panel oficial ↗") {
                                 NSWorkspace.shared.open(url)
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.cyan.opacity(0.85))
+                            .foregroundStyle(.cyan.opacity(0.90))
                         }
                     }
                 }
@@ -753,7 +878,7 @@ struct ProviderHUDCard: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.045))
+                .fill(Color.white.opacity(0.05))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(borderColor, lineWidth: 0.9)
@@ -763,17 +888,17 @@ struct ProviderHUDCard: View {
 
     private var percentTextColor: Color {
         switch snap.healthLevel {
-        case .calm: return .white.opacity(0.95)
-        case .moderate: return Color(red: 0.99, green: 0.76, blue: 0.24)
-        case .critical: return Color(red: 0.99, green: 0.38, blue: 0.40)
+        case .calm: return .white.opacity(0.96)
+        case .moderate: return Color(red: 0.99, green: 0.78, blue: 0.25)
+        case .critical: return Color(red: 0.99, green: 0.40, blue: 0.42)
         }
     }
 
     private var borderColor: Color {
         switch snap.healthLevel {
-        case .calm: return Color.white.opacity(0.08)
-        case .moderate: return Color.orange.opacity(0.32)
-        case .critical: return Color.red.opacity(0.45)
+        case .calm: return Color.white.opacity(0.09)
+        case .moderate: return Color.orange.opacity(0.35)
+        case .critical: return Color.red.opacity(0.48)
         }
     }
 
@@ -806,5 +931,76 @@ struct ProviderHUDCard: View {
                 endPoint: .trailing
             )
         }
+    }
+}
+
+// MARK: - Compact Row for 0% Web-Only Services
+
+struct IdleProviderRow: View {
+    let snap: ProviderSnapshot
+    let now: Date
+    let onIncrement: () -> Void
+    let onCalibrate: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: snap.provider.symbolName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(snap.provider.secondaryAccentColor)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(snap.provider.accentColor.opacity(0.20))
+                )
+
+            Text(snap.provider.displayName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+
+            Text(snap.plan.name)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.white.opacity(0.07)))
+
+            Spacer(minLength: 4)
+
+            Text("0% · \(HubViewModel.formatCompactCountdown(to: snap.primaryResetDate, from: now))")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.50))
+
+            Button(action: onIncrement) {
+                Text("+1")
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(snap.provider.accentColor.opacity(0.35)))
+            }
+            .buttonStyle(.plain)
+            .help("Sumar +1 prompt usado")
+
+            Button(action: onCalibrate) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 2.5)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .help("Sincronizar %")
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.white.opacity(0.03))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8)
+                )
+        )
     }
 }
