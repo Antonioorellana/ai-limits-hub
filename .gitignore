@@ -1,0 +1,16 @@
+# Swift Package Manager & Build artifacts
+.build/
+.swiftpm/
+Packages/
+DerivedData/
+xcuserdata/
+
+# Compiled local app bundle (built via ./build-app.sh or attached to Releases)
+AI Limits Hub.app/
+*.app.zip
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
