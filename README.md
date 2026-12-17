@@ -40,7 +40,10 @@ open "/Applications/AI Limits Hub.app"
 1. **Píldora (`Pill`)**: Cápsula horizontal ultracompacta con anillos de progreso, porcentaje y cuenta regresiva corta.
 2. **Compacto (`Compact`)**: Tarjetas flotantes con efecto cristal oscuro (*macOS HUD Vibrancy*), doble barra de cuota (ventana primaria + semanal/diaria), temporizador segundo a segundo, botones `-1` / `+1` y sincronización manual (`Sync %`).
 3. **Detallado (`Detailed`)**: Añade telemetría de tokens (`In / Out / Cache`), chips de modelos activos y alertas predictivas de ritmo (*Pace Warning* cuando proyecta que agotarás la cuota antes del reinicio).
-4. **Modo Fantasma (`Click-Through`)**: Pulsa el icono de mano/candado para que los clics del mouse **atraviesen el HUD** sin interferir con tus ventanas debajo. Se desbloquea desde el icono de **AI Limits Hub** en la barra de menú.
+4. **Modo Fantasma (`Click-Through`)**: Pulsa el icono de mano/candado para que los clics del mouse **atraviesen el HUD** sin interferir con tus ventanas debajo. Para desactivarlo al instante:
+   - Pulsa **dos veces rápido `⌥ Option`** (`⌥ + ⌥`) desde cualquier app.
+   - O **mantén presionado `⌥ Option`** y haz clic en el aviso amarillo o el candado del propio HUD.
+   - O desbloquéalo desde el icono de **AI Limits Hub** en la barra de menú (`--unlock` por terminal también disponible).
 
 ---
 

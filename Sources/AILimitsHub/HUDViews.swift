@@ -137,10 +137,22 @@ struct PillHUDView: View {
             }
 
             if vm.isGhostClickThrough {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.yellow.opacity(0.85))
-                    .help("Modo Fantasma activo (desbloquear desde barra de menú)")
+                Button {
+                    vm.isGhostClickThrough = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.open.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("Doble ⌥")
+                            .font(.system(size: 9.5, weight: .bold))
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.yellow))
+                }
+                .buttonStyle(.plain)
+                .help("Pulsa doble Option (⌥) o mantén ⌥ + clic aquí para desactivar Modo Fantasma")
             } else {
                 Button {
                     vm.displayMode = .compact
@@ -189,25 +201,30 @@ struct CardsHUDView: View {
             headerBar
 
             if vm.isGhostClickThrough {
-                HStack(spacing: 6) {
-                    Image(systemName: "hand.point.up.braille.fill")
-                        .font(.system(size: 10))
-                    Text("Modo Fantasma activo — clics atraviesan el HUD (desbloquea en barra de menú)")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .lineLimit(1)
+                Button {
+                    vm.isGhostClickThrough = false
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.open.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Modo Fantasma · Pulsa doble ⌥ o mantén ⌥ + clic aquí para salir")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color(red: 0.99, green: 0.85, blue: 0.35))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.yellow.opacity(0.16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.yellow.opacity(0.40), lineWidth: 0.9)
+                            )
+                    )
                 }
-                .foregroundStyle(Color(red: 0.99, green: 0.82, blue: 0.32))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.yellow.opacity(0.12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.yellow.opacity(0.28), lineWidth: 0.8)
-                        )
-                )
+                .buttonStyle(.plain)
             }
 
             if vm.enabledSnapshots.isEmpty {

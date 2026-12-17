@@ -16,6 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hudHostingView: NSHostingView<FloatingHUDRootView>!
     private var settingsWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var lastOptionTapTime: Date = .distantPast
+    private var wasOptionDown: Bool = false
 
     private let originXKey = "AILimitsHub.hudOriginX"
     private let originYKey = "AILimitsHub.hudOriginY"
@@ -26,7 +30,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusBarItem()
         setupFloatingHUDPanel()
+        setupGhostModeEscapeMonitors()
         bindViewModel()
+    }
+
+    private func setupGhostModeEscapeMonitors() {
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(unlockGhostAction),
+            name: Notification.Name("com.local.ailimitshub.unlockGhost"),
+            object: nil
+        )
+
+        let handler: (NSEvent) -> Void = { [weak self] event in
+            let flags = event.modifierFlags
+            Task { @MainActor [weak self] in
+                self?.handleModifierFlagsChanged(flags)
+            }
+        }
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handler)
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            handler(event)
+            return event
+        }
+    }
+
+    private func handleModifierFlagsChanged(_ flags: NSEvent.ModifierFlags) {
+        let relevant = flags.intersection([.option, .command, .control, .shift])
+        let isOptionHeld = flags.contains(.option)
+
+        // Holding Option (⌥) temporarily makes the HUD clickable even in Ghost Mode
+        if viewModel.isGhostClickThrough {
+            hudPanel?.ignoresMouseEvents = !isOptionHeld
+        }
+
+        // Double-tapping Option (⌥ + ⌥ within 0.45s) immediately disables Ghost Mode
+        if relevant == .option && !wasOptionDown {
+            let now = Date()
+            if now.timeIntervalSince(lastOptionTapTime) < 0.45 {
+                if viewModel.isGhostClickThrough {
+                    viewModel.isGhostClickThrough = false
+                }
+                lastOptionTapTime = .distantPast
+            } else {
+                lastOptionTapTime = now
+            }
+        }
+        wasOptionDown = isOptionHeld
     }
 
     // MARK: - Menu Bar Setup
@@ -66,17 +116,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(NSMenuItem.separator())
             menu.addItem(withTitle: "Salir de AI Limits Hub", action: #selector(quitMenuAction), keyEquivalent: "q")
             for item in menu.items { item.target = self }
-            statusItem.menu = menu
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
             return
         }
 
         if popover.isShown {
             popover.performClose(sender)
         } else if let button = statusItem.button {
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -369,12 +418,36 @@ struct AILimitsHubEntry {
             runDiagnosticDump()
             return
         }
+        if CommandLine.arguments.contains("--unlock") {
+            runForceUnlockGhostMode()
+            return
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = MainActor.assumeIsolated { AppDelegate() }
         app.delegate = delegate
         app.run()
+    }
+
+    private static func runForceUnlockGhostMode() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let configURL = appSupport.appendingPathComponent("AILimitsHub/config.json")
+        if let data = try? Data(contentsOf: configURL),
+           var state = try? JSONDecoder().decode(PersistedAppState.self, from: data) {
+            state.isGhostClickThrough = false
+            state.isHUDVisible = true
+            if let out = try? JSONEncoder().encode(state) {
+                try? out.write(to: configURL, options: .atomic)
+            }
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("com.local.ailimitshub.unlockGhost"),
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        print("Modo Fantasma desactivado.")
     }
 
     private static func runDiagnosticDump() {
